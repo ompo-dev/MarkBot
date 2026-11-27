@@ -1,0 +1,42 @@
+import {chromium} from "playwright-core";
+import {existsSync} from "node:fs";
+import {resolve} from "node:path";
+const edge=process.env.CHROMIUM_PATH??"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
+const browser=await chromium.launch({executablePath:existsSync(edge)?edge:undefined,headless:true,args:["--no-first-run"]});
+const errors:string[]=[];
+const root=resolve("apps/web/dist"),server=Bun.serve({hostname:"127.0.0.1",port:0,fetch(req){
+ const path=new URL(req.url).pathname;
+ const json=(v:unknown)=>Response.json(v);
+ if(path==="/v1/local/qr"||path==="/v1/connector/whatsapp")return json({status:"CONNECTED",enabled:true});
+ if(path==="/v1/me")return json({id:"demo",name:"Administrador teste",role:"ADMIN"});
+ if(path==="/v1/chat")return json({reply:"Olá!"});
+ if(path==="/v1/connector/whatsapp/self")return json({enabled:true,connected:true,nativeButtons:false});
+ if(path==="/v1/connector/whatsapp/self/metrics")return json({accepted:0,serverAck:0,deviceDelivered:0,readReported:0,uncertain:0});
+ if(path==="/v1/connector/whatsapp/groups")return json([{key:"demo",name:"Grupo teste",kind:"GROUP",members:20,selected:false}]);
+ if(path==="/v1/admin/earnings")return json({earnedCents:0,availableCents:0});
+ if(path.startsWith("/v1/"))return json([]);
+ if(path.includes(".."))return new Response(null,{status:404});
+ const file=Bun.file(resolve(root,"."+ (path==="/" ? "/index.html":path)));
+ if(!existsSync(file.name!))return new Response(null,{status:404});
+ return new Response(file,{headers:{"Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:"}});
+}});
+try{
+ const page=await browser.newPage({viewport:{width:1280,height:900}});
+ page.on("pageerror",e=>errors.push(e.message));
+ await page.goto(server.url.href);
+ await page.locator("#workspace").waitFor({state:"visible",timeout:20000});
+ await page.getByRole("button",{name:"Listar grupos"}).waitFor({state:"visible"});
+ await page.getByRole("button",{name:"Selecionar",exact:true}).waitFor({state:"visible"});
+ if(await page.locator("button[data-slot=button]").count()<10)throw Error("Original JohnBot buttons not mounted");
+ if(!await page.locator("#connector-panel.ui-card").count())throw Error("Original Card not mounted");
+ if(!await page.locator("#connector-phone.ui-input").count())throw Error("Original Input not mounted");
+ if(!await page.locator("#connector-status[data-slot=badge]").count())throw Error("Original Badge not mounted");
+ await page.locator("#theme-toggle").click();await page.locator('[data-view="conversation"]').click();
+ await page.locator("#message").fill("teste");await page.locator("#chat-form button").click();
+ await page.locator("#messages").getByText("teste",{exact:true}).waitFor({state:"visible"});
+ await page.locator('[data-view="operations"]').click();await page.getByText("Saldo de teste",{exact:true}).waitFor({state:"visible"});
+ await page.setViewportSize({width:390,height:844});await page.locator('[data-view="connections"]').click();
+ if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2))throw Error("Horizontal overflow on mobile");
+ if(errors.length)throw Error(errors.join("\n"));
+ console.log("JohnBot UI: login, workspace, original buttons/cards/inputs/badges, theme, navigation, chat and mobile viewport passed");
+}finally{server.stop(true);await browser.close();}

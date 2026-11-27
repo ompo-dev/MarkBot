@@ -1,0 +1,124 @@
+name: markbot
+services:
+  postgres:
+    image: postgres:17-alpine
+    entrypoint: ["/bin/sh","/etc/markbot/primary.sh"]
+    environment:
+      POSTGRES_DB: markbot_app
+      POSTGRES_USER: markbot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run docker-local.cmd first}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ./infra/postgres/primary.sh:/etc/markbot/primary.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U markbot -d markbot_app"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+  postgres-read:
+    image: postgres:17-alpine
+    entrypoint: ["/bin/sh","/etc/markbot/replica.sh"]
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run docker-local.cmd first}
+    volumes:
+      - postgres-read:/var/lib/postgresql/data
+      - ./infra/postgres/replica.sh:/etc/markbot/replica.sh:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL","psql -U markbot -d markbot_app -Atc 'SELECT pg_is_in_recovery()' | grep -qx t"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server","--appendonly","yes"]
+    volumes:
+      - redis:/data
+    healthcheck:
+      test: ["CMD","redis-cli","ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      DATABASE_URL: postgresql://markbot:${POSTGRES_PASSWORD}@postgres:5432/markbot_app
+      READ_DATABASE_URL: postgresql://markbot:${POSTGRES_PASSWORD}@postgres-read:5432/markbot_app
+      REDIS_URL: redis://redis:6379
+      MARKBOT_MODE: development
+      MARKBOT_CONNECTOR_LAB: ${MARKBOT_CONNECTOR_LAB:-false}
+      MARKBOT_LOCAL_QR: "true"
+      MARKBOT_AI_AVAILABLE: ${MARKBOT_AI_AVAILABLE:-true}
+      GEMINI_KEY_FILE: /run/secrets/gemini_key
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.1-flash-lite}
+      GEMINI_FALLBACK_MODEL: ${GEMINI_FALLBACK_MODEL:-gemini-3.5-flash-lite}
+      MEDIA_DIR: /data/media
+      CONNECTOR_DIR: /data/connector
+      HOST: 0.0.0.0
+      PORT: 3000
+    volumes:
+      - media:/data/media
+      - connector:/data/connector
+    secrets:
+      - gemini_key
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD","bun","-e","const r=await fetch('http://127.0.0.1:3000/health');if(!r.ok)process.exit(1)"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    ports:
+      - "127.0.0.1:${MARKBOT_PORT:-3000}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["bun","services/worker/index.ts"]
+    environment:
+      DATABASE_URL: postgresql://markbot:${POSTGRES_PASSWORD}@postgres:5432/markbot_app
+      REDIS_URL: redis://redis:6379
+      MARKBOT_MODE: development
+      MEDIA_DIR: /data/media
+    volumes:
+      - media:/data/media
+    depends_on:
+      api:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD","bun","-e","if(Date.now()-Number(await Bun.file('/tmp/markbot-worker-health').text())>30000)process.exit(1)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+volumes:
+  postgres:
+  postgres-read:
+  redis:
+  media:
+  connector:
+secrets:
+  gemini_key:
+    file: .data/gemini.key
+

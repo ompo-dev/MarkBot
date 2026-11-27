@@ -1,0 +1,84 @@
+import { PGlite } from "@electric-sql/pglite";
+import { Pool } from "pg";
+import { readFile, mkdir } from "node:fs/promises";
+export type Row = Record<string, any>;
+export interface Query {
+  query<T extends Row = Row>(
+    sql: string,
+    params?: unknown[],
+  ): Promise<{ rows: T[] }>;
+}
+export interface Database extends Query {
+  tx<T>(fn: (q: Query) => Promise<T>): Promise<T>;
+  readTx?<T>(fn:(q:Query)=>Promise<T>):Promise<T>;
+  metrics?:{reads:number;writes:number;other:number};
+  close(): Promise<void>;
+}
+export async function openDb(
+  opts: { url?: string; dir?: string } = {},
+): Promise<Database> {
+  const url = opts.url ?? process.env.DATABASE_URL;
+  let db: Database;
+  const metrics={reads:0,writes:0,other:0};
+  const count=(sql:string)=>{const first=sql.trim().split(/\s+/,1)[0].toUpperCase();if(first==="SELECT")metrics.reads++;else if(["INSERT","UPDATE","DELETE","MERGE"].includes(first))metrics.writes++;else metrics.other++;};
+  if (url) {
+    const pool = new Pool({ connectionString: url });
+    const query: Query["query"] = async (sql, params = []) =>{count(sql);return pool.query(sql, params);};
+    db = {
+      query,
+      async tx(fn) {
+        const c = await pool.connect();
+        try {
+          await c.query("BEGIN");
+          await c.query("SELECT pg_advisory_xact_lock(619060)");
+          const result = await fn({query:async(sql,params=[])=>{count(sql);return c.query(sql,params)}});
+          await c.query("COMMIT");
+          return result;
+        } catch (e) {
+          await c.query("ROLLBACK");
+          throw e;
+        } finally {
+          c.release();
+        }
+      },
+      async readTx(fn){
+        const c=await pool.connect();try{await c.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");const result=await fn({query:async(sql,params=[])=>{count(sql);return c.query(sql,params)}});await c.query("COMMIT");return result;}catch(e){await c.query("ROLLBACK");throw e;}finally{c.release();}
+      },
+      close: () => pool.end(),
+    };
+  } else {
+    const dir = opts.dir ?? process.env.DATABASE_DIR ?? ".data/postgres";
+    if (!dir.startsWith("memory://")) await mkdir(dir, { recursive: true });
+    const pg = new PGlite(dir);
+    await pg.waitReady;
+    const query: Query["query"] = async (sql, params = []) =>{count(sql);return pg.query(sql, params) as any;};
+    db = {
+      query,
+      tx: (fn) =>
+        pg.transaction(async (t) =>
+          fn({ query: (sql, params = []) => {count(sql);return t.query(sql, params) as any;} }),
+        ),
+      close: () => pg.close(),
+    };
+  }
+  const schema = (
+    await Promise.all(
+      ["001_init.sql", "002_media.sql", "003_integrations.sql", "004_self_chat.sql", "005_connector.sql", "006_ai.sql", "007_jobs.sql"].map((p) =>
+        readFile(new URL(p, import.meta.url), "utf8"),
+      ),
+    )
+  ).join("\n");
+  // SQL migration is idempotent; run each statement for both drivers.
+  for (const stmt of schema
+    .split(";")
+    .map((x) => x.trim())
+    .filter(Boolean))
+    await db.query(stmt);
+  db.metrics=metrics;return db;
+}
+export async function one(q: Query, sql: string, params: unknown[] = []) {
+  return (await q.query(sql, params)).rows[0];
+}
+export async function all(q: Query, sql: string, params: unknown[] = []) {
+  return (await q.query(sql, params)).rows;
+}
