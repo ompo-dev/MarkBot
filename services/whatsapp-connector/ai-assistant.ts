@@ -1,7 +1,7 @@
 import {randomBytes} from "node:crypto";
 import {z} from "zod";
 import {all,one} from "../../packages/db";
-import {CampaignInput,Creative,Rules,Category,Geo,id,hash,canonicalJson,requireThat,DomainError,hours,time} from "../../packages/domain";
+import {CampaignInput,Creative,Rules,Category,Geo,id,hash,canonicalJson,requireThat,DomainError,hours,time,geoSearchKey} from "../../packages/domain";
 import {brl,quote,quoteV2,pricingFactors} from "../../packages/pricing";
 import type {Actor,Market} from "../../packages/campaigns/market";
 import type {ConnectionService} from "./connection-service";
@@ -577,7 +577,7 @@ export class SelfAssistant{
  const c=CampaignInput.parse(p.campaign),creative=Creative.parse(p.creative);requireThat(c.mode==="SIMULATED"&&time(c.scheduledAt)>this.m.now()+hours(12),"CAMPANHA_INVALIDA");
  const cid=id();await this.m.db.tx(async q=>{let profile=await one(q,"SELECT advertiser_id FROM ai_advertiser_profiles WHERE admin_id=$1",[a.id]);if(!profile){const advertiser=id();await q.query("INSERT INTO users(id,name,role,token_hash,verified_at) VALUES($1,$2,'ADVERTISER',$3,now())",[advertiser,"Anunciante vinculado ao administrador",hash(randomBytes(32).toString("hex"))]);await q.query("INSERT INTO ai_advertiser_profiles(admin_id,advertiser_id) VALUES($1,$2)",[a.id,advertiser]);profile={advertiser_id:advertiser}}
  const pricing=await this.m.pricingConfig(q,p.pricingVersion??1);
- await q.query("INSERT INTO campaigns(id,advertiser_id,title,category,geo,desired_audience,budget_cents,scheduled_at,mode,status,target_destination_id,maximize_budget,schedule_preference,pricing_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'SIMULATED','PREVIEW_READY',$9,$10,$11,$12)",[cid,profile.advertiser_id,c.title,c.category,JSON.stringify(c.geo),c.desiredAudience,c.budgetCents,c.scheduledAt,null,!!p.maximizeBudget,typeof p.schedulePreference==="string"?p.schedulePreference.slice(0,500):null,pricing.version]);
+ await q.query("INSERT INTO campaigns(id,advertiser_id,title,category,geo,desired_audience,budget_cents,scheduled_at,mode,status,target_destination_id,maximize_budget,schedule_preference,pricing_version,geo_match) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'SIMULATED','PREVIEW_READY',$9,$10,$11,$12,$13)",[cid,profile.advertiser_id,c.title,c.category,JSON.stringify(c.geo),c.desiredAudience,c.budgetCents,c.scheduledAt,null,!!p.maximizeBudget,typeof p.schedulePreference==="string"?p.schedulePreference.slice(0,500):null,pricing.version,JSON.stringify(geoSearchKey(c.geo))]);
  const slots=z.array(z.iso.datetime({offset:true})).max(744).parse(p.scheduleSlots??[c.scheduledAt]).filter(s=>time(s)>this.m.now()+hours(12));
  requireThat(slots.includes(c.scheduledAt),"BOOKING_CUTOFF");
  if(c.recurringSlots){const {saveOccurrences}=await import("../../packages/campaigns/recurrence");await saveOccurrences(q,cid,c.scheduledAt,c.recurringSlots,c.budgetCents,this.m.now());}

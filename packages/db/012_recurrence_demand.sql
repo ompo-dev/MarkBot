@@ -7,3 +7,8 @@ ALTER TABLE proposals ADD COLUMN IF NOT EXISTS occurrence_id text REFERENCES cam
 ALTER TABLE proposals DROP CONSTRAINT IF EXISTS proposals_campaign_id_destination_id_revision_id_key;
 CREATE UNIQUE INDEX IF NOT EXISTS proposals_campaign_destination_revision_slot ON proposals(campaign_id,destination_id,revision_id,slot_at);
 CREATE INDEX IF NOT EXISTS campaigns_demand_idx ON campaigns(mode,category,scheduled_at);
+ALTER TABLE destinations ADD COLUMN IF NOT EXISTS geo_match jsonb;
+CREATE INDEX IF NOT EXISTS destinations_geo_match_idx ON destinations USING gin(geo_match jsonb_path_ops) WHERE state='ACTIVE';
+CREATE INDEX IF NOT EXISTS destinations_active_mode_idx ON destinations(mode) WHERE state='ACTIVE';
+ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS geo_match jsonb;
+CREATE INDEX IF NOT EXISTS campaigns_geo_match_idx ON campaigns USING gin(geo_match jsonb_path_ops);

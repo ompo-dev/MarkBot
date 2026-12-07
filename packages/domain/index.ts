@@ -152,6 +152,9 @@ export function geoMatches(target: Geo, actual: Geo) {
         target[k]?.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLocaleLowerCase("pt-BR"),
   );
 }
+export function geoSearchKey(geo: Geo) {
+  return Object.fromEntries(geoKeys.filter(k=>geo[k]).map(k=>[k,geo[k]!.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLocaleLowerCase("pt-BR")]));
+}
 export const hours = (n: number) => n * 3600000;
 export const time = (v: string | Date) => new Date(v).getTime();
 export function localWindow(at: Date, rules: Rules) {

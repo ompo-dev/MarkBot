@@ -1,6 +1,7 @@
 import { PGlite } from "@electric-sql/pglite";
 import { Pool } from "pg";
 import { readFile, mkdir } from "node:fs/promises";
+import { geoSearchKey } from "../domain";
 export type Row = Record<string, any>;
 export interface Query {
   query<T extends Row = Row>(
@@ -10,8 +11,9 @@ export interface Query {
 }
 export interface Database extends Query {
   tx<T>(fn: (q: Query) => Promise<T>): Promise<T>;
+  scopedTx?<T>(scope: string, fn: (q: Query) => Promise<T>): Promise<T>;
   readTx?<T>(fn:(q:Query)=>Promise<T>):Promise<T>;
-  metrics?:{reads:number;writes:number;other:number};
+  metrics?:{reads:number;writes:number;other:number;globalTx?:number;scopedTx?:number;poolWaitMs?:number;lockWaitMs?:number;poolWaitMaxMs?:number;lockWaitMaxMs?:number};
   close(): Promise<void>;
 }
 export async function openDb(
@@ -19,28 +21,43 @@ export async function openDb(
 ): Promise<Database> {
   const url = opts.url ?? process.env.DATABASE_URL;
   let db: Database;
-  const metrics={reads:0,writes:0,other:0};
+  const metrics={reads:0,writes:0,other:0,globalTx:0,scopedTx:0,poolWaitMs:0,lockWaitMs:0,poolWaitMaxMs:0,lockWaitMaxMs:0};
   const count=(sql:string)=>{const first=sql.trim().split(/\s+/,1)[0].toUpperCase();if(first==="SELECT")metrics.reads++;else if(["INSERT","UPDATE","DELETE","MERGE"].includes(first))metrics.writes++;else metrics.other++;};
   if (url) {
     const pool = new Pool({ connectionString: url });
     const query: Query["query"] = async (sql, params = []) =>{count(sql);return pool.query(sql, params);};
+    const transaction = async <T>(fn: (q: Query) => Promise<T>, scope?: string) => {
+      const poolStarted=performance.now();
+      const c = await pool.connect();
+      const poolWait=performance.now()-poolStarted;
+      metrics.poolWaitMs+=poolWait;metrics.poolWaitMaxMs=Math.max(metrics.poolWaitMaxMs,poolWait);
+      try {
+        await c.query("BEGIN");
+        const lockStarted=performance.now();
+        // Cross-aggregate operations retain the exclusive fence; independent
+        // operations share it and serialize only on their own aggregate.
+        if (scope === undefined) await c.query("SELECT pg_advisory_xact_lock(619060)");
+        else {
+          await c.query("SELECT pg_advisory_xact_lock_shared(619060)");
+          await c.query("SELECT pg_advisory_xact_lock(619061,hashtext($1))", [scope]);
+        }
+        const lockWait=performance.now()-lockStarted;
+        metrics.lockWaitMs+=lockWait;metrics.lockWaitMaxMs=Math.max(metrics.lockWaitMaxMs,lockWait);
+        if(scope===undefined)metrics.globalTx++;else metrics.scopedTx++;
+        const result = await fn({query:async(sql,params=[])=>{count(sql);return c.query(sql,params)}});
+        await c.query("COMMIT");
+        return result;
+      } catch (e) {
+        await c.query("ROLLBACK");
+        throw e;
+      } finally {
+        c.release();
+      }
+    };
     db = {
       query,
-      async tx(fn) {
-        const c = await pool.connect();
-        try {
-          await c.query("BEGIN");
-          await c.query("SELECT pg_advisory_xact_lock(619060)");
-          const result = await fn({query:async(sql,params=[])=>{count(sql);return c.query(sql,params)}});
-          await c.query("COMMIT");
-          return result;
-        } catch (e) {
-          await c.query("ROLLBACK");
-          throw e;
-        } finally {
-          c.release();
-        }
-      },
+      tx: fn => transaction(fn),
+      scopedTx: (scope,fn) => transaction(fn,scope),
       async readTx(fn){
         const c=await pool.connect();try{await c.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");const result=await fn({query:async(sql,params=[])=>{count(sql);return c.query(sql,params)}});await c.query("COMMIT");return result;}catch(e){await c.query("ROLLBACK");throw e;}finally{c.release();}
       },
@@ -72,7 +89,16 @@ export async function openDb(
   // Run schema changes under the same serialized transaction in both drivers.
   const transitionSchema=await readFile(new URL("011_marketplace_transitions.sql",import.meta.url),"utf8");
   const splitSql=(sql:string)=>{const statements:string[]=[];let start=0,quoted=false,dollar=false;for(let i=0;i<sql.length;i++){if(!quoted&&sql.slice(i,i+2)==="$$"){dollar=!dollar;i++;continue;}if(!dollar&&sql[i]==="'"){if(quoted&&sql[i+1]==="'"){i++;continue;}quoted=!quoted;}if(!quoted&&!dollar&&sql[i]===";"){const s=sql.slice(start,i).trim();if(s)statements.push(s);start=i+1;}}const tail=sql.slice(start).trim();if(tail)statements.push(tail);return statements;};
-  await db.tx(async q=>{for(const stmt of splitSql(schema+"\n"+transitionSchema))await q.query(stmt);});
+  await db.tx(async q=>{
+    for(const stmt of splitSql(schema+"\n"+transitionSchema))await q.query(stmt);
+    for(const table of ["destinations","campaigns"]){
+      for(;;){
+        const {rows}=await q.query(`SELECT id,geo FROM ${table} WHERE geo_match IS NULL LIMIT 500`);
+        if(!rows.length)break;
+        await q.query(`UPDATE ${table} t SET geo_match=x.geo_match FROM jsonb_to_recordset($1::jsonb) AS x(id text,geo_match jsonb) WHERE t.id=x.id`,[JSON.stringify(rows.map(r=>({id:r.id,geo_match:geoSearchKey(r.geo)})))]);
+      }
+    }
+  });
   db.metrics=metrics;return db;
 }
 export async function one(q: Query, sql: string, params: unknown[] = []) {

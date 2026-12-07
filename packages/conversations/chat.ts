@@ -107,7 +107,7 @@ export class Chat {
         .replace(/[\u0300-\u036f]/g, "")
         .toUpperCase(),
       key = args[0] ?? "";
-    if (["MENU", "CANCELAR", "OI", "OLA", "INICIO", "HELP"].includes(c)) {
+    if (["MENU", "CANCELAR", "OI", "OLA", "INICIO", "HELP"].includes(c)&&!(c==="CANCELAR"&&key)) {
       await this.save(a, "MENU");
       return help[a.role];
     }
@@ -120,6 +120,11 @@ export class Chat {
       st = state?.state ?? "MENU";
     try {
       if (a.role === "ADVERTISER") {
+        if(c==="CANCELAR"&&key){
+          await this.m.cancelCampaign(a,key);
+          await this.save(a,"MENU");
+          return "Campanha cancelada.";
+        }
         if(["LINK","FORMATO"].includes(c)&&st==="PREVIEW"){
           const p=await this.m.preview(a,d.id);requireThat(p.id===d.revisionId&&p.hash===d.hash,"PREVIEW_CHANGED");
           const {text,media}=p.preview;let link=p.preview.link,format=p.preview.format;

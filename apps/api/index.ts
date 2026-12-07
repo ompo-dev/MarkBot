@@ -322,6 +322,9 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
     .post("/v1/campaigns/:id/match", async ({ request, params }) =>
       command(request,null,a=>m.match(a,sid.parse(params.id))),
     )
+    .post("/v1/campaigns/:id/cancel", async ({ request, params }) =>
+      command(request,null,a=>m.cancelCampaign(a,sid.parse(params.id))),
+    )
     .get("/v1/campaigns/:id/quote", async ({ request, params }) =>
       quotePublic(await m.getQuote(await auth(request), sid.parse(params.id))),
     )

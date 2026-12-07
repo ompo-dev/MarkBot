@@ -22,9 +22,12 @@ export class Jobs {
   const worker=new Worker(names[kind],async(job:Job)=>{
    if(job.name!==(kind==="market"?"tick":"flush"))throw Error("UNKNOWN_JOB");
    const outboxId=typeof job.data.outboxId==="string"?job.data.outboxId:null;
+   const batchId=kind==="market"&&typeof job.data.outboxBatchId==="string"?job.data.outboxBatchId:null;
    if(outboxId&&await one(this.db,"SELECT id FROM job_outbox WHERE id=$1 AND completed_at IS NOT NULL",[outboxId]))return {duplicate:true};
+   if(batchId&&!await one(this.db,"SELECT id FROM job_outbox WHERE batch_id=$1 AND queue='market' AND completed_at IS NULL LIMIT 1",[batchId]))return {duplicate:true};
    await handler();
    if(outboxId)await this.db.query("UPDATE job_outbox SET completed_at=now() WHERE id=$1 AND completed_at IS NULL",[outboxId]);
+   if(batchId)await this.db.query("UPDATE job_outbox SET completed_at=now() WHERE batch_id=$1 AND queue='market' AND completed_at IS NULL",[batchId]);
    return {ok:true};
   },{prefix:this.prefix,connection:this.redis,concurrency:1,lockDuration:120000,maxStalledCount:2});
   worker.on("error",()=>{});
@@ -38,13 +41,20 @@ export class Jobs {
   await this.db.query("INSERT INTO job_failures(id,queue,kind,attempts,error_class) VALUES($1,$2,$3,$4,$5) ON CONFLICT(id) DO NOTHING",[kind+"-"+job.id,kind,job.name,job.attemptsMade,e.name.slice(0,80)]);
  }
  async relay(){
-  const rows=await all(this.db,"SELECT id,queue,kind FROM job_outbox WHERE completed_at IS NULL AND (enqueued_at IS NULL OR enqueued_at<now()-interval '1 minute') ORDER BY created_at LIMIT 100");
-  for(const row of rows){
-   const q=this.queues[row.queue as QueueKind];if(!q)continue;
-   const jobId="outbox-"+row.id;
-   // A retained failed job must remain visible for operator retry, not be silently recreated.
-   await q.add(row.kind,{outboxId:row.id},{jobId});
-   await this.db.query("UPDATE job_outbox SET enqueued_at=now() WHERE id=$1 AND completed_at IS NULL",[row.id]);
+  // Market tick scans all due work; durably group its wake-up signals.
+  // WhatsApp flush has bounded per-admin work and keeps individual jobs.
+  await this.db.tx(async q=>{
+   await q.query("UPDATE job_outbox SET batch_id=$1 WHERE id IN (SELECT id FROM job_outbox WHERE queue='market' AND completed_at IS NULL AND batch_id IS NULL AND enqueued_at IS NULL ORDER BY created_at,id LIMIT 500)",[randomUUID()]);
+  });
+  const rows=await all(this.db,"SELECT id,queue,kind,batch_id FROM job_outbox WHERE completed_at IS NULL AND (enqueued_at IS NULL OR enqueued_at<now()-interval '1 minute') ORDER BY created_at,id LIMIT 500");
+  for(const kind of ["market","whatsapp"] as const){
+   const selected=rows.filter(r=>r.queue===kind);
+   const batches=[...new Set(selected.filter(r=>r.batch_id).map(r=>String(r.batch_id)))];
+   const singles=selected.filter(r=>!r.batch_id);
+   // Stable job identifiers preserve retry visibility even after relay restarts.
+   await this.queues[kind].addBulk([...batches.map(b=>({name:"tick",data:{outboxBatchId:b},opts:{jobId:"outbox-batch-"+b}})),...singles.map(r=>({name:r.kind,data:{outboxId:r.id},opts:{jobId:"outbox-"+r.id}}))]);
+   if(batches.length)await this.db.query("UPDATE job_outbox SET enqueued_at=now() WHERE batch_id=ANY($1::text[]) AND completed_at IS NULL",[batches]);
+   if(singles.length)await this.db.query("UPDATE job_outbox SET enqueued_at=now() WHERE id=ANY($1::text[]) AND completed_at IS NULL",[singles.map(r=>r.id)]);
   }
  }
  async trigger(kind:QueueKind){const job=await this.queues[kind].add(kind==="market"?"tick":"flush",{},{jobId:"manual-"+randomUUID()});return {queued:true,jobId:job.id};}

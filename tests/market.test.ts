@@ -497,6 +497,25 @@ test("IAP and contribution floor", () => {
   expect(quote(1000, geo, 9000, 0).admin).toBe(13500);
   expect(geoMatches(geo, { ...geo, city: "Canoas" })).toBe(false);
 });
+test("declined inventory reconciles, rematch does not duplicate, and cancellation is persisted",async()=>{
+  const f=await setup();
+  expect((await m.match(f.adv,f.c.id)).offers).toBe(1);
+  const n=(await m.notifications(f.admin)).find(x=>x.proposal_id)!;
+  await m.ack(f.admin,n.id);
+  await m.decide(f.admin,n.proposal_id,"REJECT");
+  expect((await one(db,"SELECT status FROM campaigns WHERE id=$1",[f.c.id])).status).toBe("NO_INVENTORY");
+  expect((await m.match(f.adv,f.c.id)).offers).toBe(0);
+  await expect(m.cancelCampaign(f.admin,f.c.id)).rejects.toThrow("FORBIDDEN");
+  expect((await m.cancelCampaign(f.adv,f.c.id)).status).toBe("CANCELLED");
+  expect((await m.cancelCampaign(f.adv,f.c.id)).status).toBe("CANCELLED");
+  await expect(m.match(f.adv,f.c.id)).rejects.toThrow("CREATIVE_NOT_APPROVED");
+});
+test("indexed geographic matching preserves accent and case equivalence",async()=>{
+  const f=await setup();
+  const original=(await one(db,"SELECT geo FROM destinations WHERE id=$1",[f.d.id])).geo;
+  await m.configureGroup(f.admin,f.d.id,"FOOD",{...original,city:original.city.toUpperCase().replace("CIDADE","CIDADÉ")},rules);
+  expect((await m.match(f.adv,f.c.id)).offers).toBe(1);
+});
 test("recurrence books separate slots with one payment and never publishes twice",async()=>{
  const saved=now;
  try{

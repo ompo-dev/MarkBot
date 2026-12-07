@@ -1,0 +1,72 @@
+name: markbot-load
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: markbot_load
+      POSTGRES_USER: loadtest
+      POSTGRES_PASSWORD: isolated-load-only
+    command: ["postgres","-c","shared_preload_libraries=pg_stat_statements","-c","track_io_timing=on","-c","max_connections=100"]
+    tmpfs: ["/var/lib/postgresql/data:size=1536m"]
+    mem_limit: 2g
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U loadtest -d markbot_load"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    networks: [sandbox]
+  redis:
+    image: redis:8-alpine
+    mem_limit: 256m
+    networks: [sandbox]
+  api:
+    image: markbot-api:latest
+    command: ["bun","scripts/load-server.ts"]
+    environment: &isolated
+      DATABASE_URL: postgresql://loadtest:isolated-load-only@postgres:5432/markbot_load
+      REDIS_URL: redis://redis:6379
+      MARKBOT_MODE: test
+      MARKBOT_PRICING_VERSION: "2"
+      MARKBOT_CONNECTOR_LAB: "false"
+      MARKBOT_AI_AVAILABLE: "false"
+      MARKBOT_TRACKING_ENABLED: "false"
+      MEDIA_DIR: /tmp/load-media
+      CONNECTOR_DIR: /tmp/load-connector
+      MARKBOT_LOAD_ISOLATED: "yes"
+    volumes:
+      - ./scripts/load-server.ts:/app/scripts/load-server.ts:ro
+      - ./packages:/app/packages:ro
+      - ./apps/api:/app/apps/api:ro
+      - ./services:/app/services:ro
+    mem_limit: 1536m
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    networks: [sandbox]
+    healthcheck:
+      test: ["CMD","bun","-e","if(!(await fetch('http://localhost:3000/health')).ok)process.exit(1)"]
+      interval: 2s
+      timeout: 3s
+      retries: 40
+  runner:
+    image: markbot-api:latest
+    command: ["bun","scripts/load-marketplace.ts"]
+    environment:
+      <<: *isolated
+      BUN_CONFIG_MAX_HTTP_REQUESTS: "512"
+    volumes:
+      - ./scripts/load-marketplace.ts:/app/scripts/load-marketplace.ts:ro
+      - ./scripts/load-adversarial.ts:/app/scripts/load-adversarial.ts:ro
+      - ./scripts/load-queue-test.ts:/app/scripts/load-queue-test.ts:ro
+      - ./packages:/app/packages:ro
+      - ./.data/load-results:/results
+    mem_limit: 1536m
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [sandbox]
+networks:
+  sandbox:
+    internal: true

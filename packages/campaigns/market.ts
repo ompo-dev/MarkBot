@@ -10,6 +10,7 @@ import {
   Creative,
   Rules,
   geoMatches,
+  geoSearchKey,
   localWindow,
   hours,
   time,
@@ -47,6 +48,9 @@ export class Market {
     public now = () => Date.now(),
     public connector = new FakeConnector(),
   ) {}
+  private scoped<T>(scope:string, fn:(q:Query)=>Promise<T>):Promise<T>{
+    return this.db.scopedTx ? this.db.scopedTx(scope,fn) : this.db.tx(fn);
+  }
   role(a: Actor, r: Actor["role"]) {
     requireThat(a.role === r, "FORBIDDEN", 403);
   }
@@ -201,15 +205,15 @@ export class Market {
       x.rules.categories.includes(x.category),
       "CATEGORY_NOT_ALLOWED",
     );
+    return this.scoped("external-destination:"+x.externalId,async (q) => {
     if (x.mode === "SIMULATED") {
       const c = await one(
-        this.db,
+        q,
         "SELECT id FROM connections WHERE id=$1 AND admin_id=$2 AND state='SIMULATED'",
         [x.connectionId ?? "", a.id],
       );
       requireThat(c, "CONNECTION_REQUIRED");
     } else requireThat(!x.connectionId, "ASSISTED_WITH_CONNECTION");
-    return this.db.tx(async (q) => {
       requireThat(
         !(await one(q, "SELECT id FROM destinations WHERE external_id=$1", [
           x.externalId,
@@ -219,7 +223,7 @@ export class Market {
       const did = id(),
         r = openness(x.rules);
       await q.query(
-        "INSERT INTO destinations(id,admin_id,external_id,name,geo,category,members,mode,connection_id,kind) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+        "INSERT INTO destinations(id,admin_id,external_id,name,geo,category,members,mode,connection_id,kind,geo_match) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
         [
           did,
           a.id,
@@ -231,6 +235,7 @@ export class Market {
           x.mode,
           x.connectionId ?? null,
           x.kind??"GROUP",
+          JSON.stringify(geoSearchKey(x.geo)),
         ],
       );
       await q.query(
@@ -251,7 +256,7 @@ export class Market {
   async verifyDestination(a: Actor, did: string) {
     this.role(a, "OPERATOR");
     this.dev();
-    return this.db.tx(async (q) => {
+    return this.scoped("destination:"+did,async (q) => {
       const d = await one(
         q,
         "SELECT * FROM destinations WHERE id=$1 AND state='PENDING'",
@@ -277,7 +282,7 @@ export class Market {
   }
   async updateRules(a: Actor, did: string, input: unknown) {
     const x = Rules.parse(input);
-    return this.db.tx(async (q) => {
+    return this.scoped("destination:"+did,async (q) => {
       const d = await this.destination(q, a, did);
       requireThat(d.state !== "REVOKED", "REVOKED");
       requireThat(x.categories.includes(d.category), "CATEGORY_NOT_ALLOWED");
@@ -301,7 +306,7 @@ export class Market {
     return this.db.tx(async q=>{
       const d=await this.destination(q,a,did);requireThat(d.mode==="SIMULATED"&&d.state!=="REVOKED","GROUP_NOT_AVAILABLE");
       const last=await one(q,"SELECT version FROM destination_rules WHERE destination_id=$1 ORDER BY version DESC LIMIT 1",[did]),r=openness(x);
-      await q.query("UPDATE destinations SET category=$2,geo=$3,consent_revision=consent_revision+1 WHERE id=$1",[did,cat,JSON.stringify(g)]);
+      await q.query("UPDATE destinations SET category=$2,geo=$3,consent_revision=consent_revision+1,geo_match=$4 WHERE id=$1",[did,cat,JSON.stringify(g),JSON.stringify(geoSearchKey(g))]);
       await q.query("INSERT INTO destination_rules(id,destination_id,version,rules,iap,share_bps,effective_at) VALUES($1,$2,$3,$4,$5,$6,$7)",[id(),did,last.version+1,JSON.stringify(x),r.iap,r.shareBps,iso(this.now())]);
       await this.event(q,a.id,"GROUP_CONFIGURED",did);
     });
@@ -348,9 +353,9 @@ export class Market {
     requireThat(time(x.scheduledAt) > this.now() + hours(12), "BOOKING_CUTOFF");
     const cid = id();
     const config=await this.pricingConfig(this.db);
-    await this.db.tx(async q=>{
+    await this.scoped("campaign:"+cid,async q=>{
     await q.query(
-      "INSERT INTO campaigns(id,advertiser_id,title,category,geo,desired_audience,budget_cents,scheduled_at,mode,pricing_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+      "INSERT INTO campaigns(id,advertiser_id,title,category,geo,desired_audience,budget_cents,scheduled_at,mode,pricing_version,geo_match) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
       [
         cid,
         a.id,
@@ -362,6 +367,7 @@ export class Market {
         x.scheduledAt,
         x.mode,
         config.version,
+        JSON.stringify(geoSearchKey(x.geo)),
       ],
     );
     await q.query("INSERT INTO campaign_windows(id,campaign_id,starts_at,ends_at) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",[id(),cid,x.scheduledAt,iso(time(x.scheduledAt)+60000)]);
@@ -371,7 +377,7 @@ export class Market {
   }
   async addCreative(a: Actor, cid: string, input: unknown) {
     const x = Creative.parse(input);
-    return this.db.tx(async (q) => {
+    return this.scoped("campaign:"+cid,async (q) => {
       const c = await this.campaign(q, a, cid);
       requireThat(
         [
@@ -428,6 +434,22 @@ export class Market {
       };
     });
   }
+  async cancelCampaign(a:Actor,cid:string){
+    return this.db.tx(async q=>{
+      const c=await this.campaign(q,a,cid);
+      if(c.status==="CANCELLED")return {status:"CANCELLED"};
+      requireThat(["DRAFT","PREVIEW_READY","CREATIVE_APPROVED","NO_INVENTORY","WAIT_ADMIN","QUOTE_READY"].includes(c.status),"CAMPAIGN_LOCKED");
+      requireThat(!await one(q,"SELECT id FROM payments WHERE campaign_id=$1",[cid]),"PAYMENT_EXISTS");
+      await q.query("UPDATE proposals SET status='CANCELLED' WHERE campaign_id=$1 AND status IN ('OFFERED','HELD')",[cid]);
+      await q.query("UPDATE campaigns SET status='CANCELLED',quote_hash=NULL,quote_cents=NULL,quote_expires_at=NULL WHERE id=$1",[cid]);
+      await this.event(q,a.id,"CAMPAIGN_CANCELLED",cid);
+      return {status:"CANCELLED"};
+    });
+  }
+  private async reconcileOffers(q:Query,cid?:string){
+    const now=iso(this.now()),cutoff=iso(this.now()+hours(12));
+    await q.query("UPDATE campaigns c SET status=CASE WHEN c.scheduled_at<=$2 AND NOT EXISTS(SELECT 1 FROM payments pay WHERE pay.campaign_id=c.id AND pay.upfront AND pay.status='PAID') THEN 'EXPIRED' ELSE 'NO_INVENTORY' END,quote_hash=NULL,quote_cents=NULL,quote_expires_at=NULL WHERE c.status IN ('WAIT_ADMIN','QUOTE_READY') AND ($3::text IS NULL OR c.id=$3) AND NOT EXISTS(SELECT 1 FROM proposals p WHERE p.campaign_id=c.id AND ((p.status='OFFERED' AND p.expires_at>$1) OR (p.status='HELD' AND p.hold_until>$1)))",[now,cutoff,cid??null]);
+  }
   async preview(a: Actor, cid: string) {
     await this.campaign(this.db, a, cid);
     const r = await one(
@@ -461,7 +483,7 @@ export class Market {
     });
   }
   async approveCreative(a: Actor, cid: string, rid: string, digest: string) {
-    return this.db.tx(async (q) => {
+    return this.scoped("campaign:"+cid,async (q) => {
       const c = await this.campaign(q, a, cid);
       requireThat(c.status === "PREVIEW_READY", "INVALID_STATE");
       const r = await one(
@@ -541,7 +563,8 @@ export class Market {
     const c={category:input.category,geo:input.geo,scheduled_at:input.scheduledAt,mode:"SIMULATED"};
     const config=await this.pricingConfig(this.db);
     const candidates=[];
-    for(const d of await all(this.db,"SELECT * FROM destinations WHERE state='ACTIVE' AND mode='SIMULATED' AND ($1::text IS NULL OR id=$1)",[input.targetId??null])){
+    for(const d of await all(this.db,"SELECT * FROM destinations WHERE state='ACTIVE' AND mode='SIMULATED' AND ($1::text IS NULL OR id=$1) AND (geo_match IS NULL OR geo_match @> $2::jsonb)",[input.targetId??null,JSON.stringify(geoSearchKey(input.geo))])){
+      if(!geoMatches(c.geo,d.geo))continue;
       const r=await this.rule(this.db,d.id);
       if(!r||!await this.eligible(this.db,c,d,r))continue;
       candidates.push({d,r});
@@ -563,7 +586,7 @@ export class Market {
     return {cost,coverage,count};
   }
   async match(a: Actor, cid: string) {
-    return this.db.tx(async (q) => {
+    return this.scoped("campaign:"+cid,async (q) => {
       const c = await this.campaign(q, a, cid);
       requireThat(c.status === "CREATIVE_APPROVED"||c.status==="NO_INVENTORY", "CREATIVE_NOT_APPROVED");
       const now = this.now(),
@@ -588,9 +611,10 @@ export class Market {
       const candidates = [];
       for (const d of await all(
         q,
-        "SELECT * FROM destinations WHERE state='ACTIVE' AND mode=$1 AND ($2::text IS NULL OR id=$2)",
-        [c.mode,c.target_destination_id??null],
+        "SELECT d.* FROM destinations d WHERE state='ACTIVE' AND mode=$1 AND ($2::text IS NULL OR d.id=$2) AND (geo_match IS NULL OR geo_match @> $3::jsonb) AND NOT EXISTS(SELECT 1 FROM proposals p WHERE p.campaign_id=$4 AND p.destination_id=d.id AND p.revision_id=$5 AND p.slot_at=$6)",
+        [c.mode,c.target_destination_id??null,JSON.stringify(geoSearchKey(c.geo)),cid,rev.id,slotAt],
       )) {
+        if(!geoMatches(c.geo,d.geo))continue;
         const r = await this.rule(q, d.id);
         if (!r || !(await this.eligible(q, slotCampaign, d, r))) continue;
         candidates.push({d,r});
@@ -806,13 +830,15 @@ export class Market {
         "Campanha " + c.title + ": atualização de distribuição. Consulte o resumo.",
         "DECISION",
       );
+      if(status!=="HELD")await this.reconcileOffers(q,c.id);
       return { status, holdUntil: hold };
     });
   }
   async getQuote(a: Actor, cid: string) {
-    return this.db.tx(async (q) => {
+    return this.scoped("campaign:"+cid,async (q) => {
       const c = await this.campaign(q, a, cid);
       requireThat(!(await one(q,"SELECT id FROM payments WHERE campaign_id=$1 AND upfront",[cid])),"UPFRONT_ALREADY_AUTHORIZED");
+      requireThat(c.status!=="NO_INVENTORY","NO_ACTIVE_HOLDS");
       requireThat(
         ["WAIT_ADMIN", "QUOTE_READY"].includes(c.status),
         "INVALID_STATE",
@@ -1111,6 +1137,7 @@ export class Market {
         await this.proposalEvent(q,p.id,p.status,"EXPIRED",null,"DEADLINE");
         await this.event(q,null,"PROPOSAL_EXPIRED",p.id);
       }
+      await this.reconcileOffers(q);
       await q.query(
         "UPDATE payments SET status='EXPIRED' WHERE status='PENDING' AND expires_at<=$1",
         [now],
