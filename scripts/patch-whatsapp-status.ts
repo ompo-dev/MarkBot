@@ -5,7 +5,9 @@ import {readFile,writeFile} from 'node:fs/promises';
 const path='node_modules/baileys/lib/Socket/messages-recv.js';
 const original=await readFile(path,'utf8');
 const marker='MarkBot status acknowledgement';
-if(original.includes(marker)){
+if(original.includes("ws.on('CB:status'")&&!original.includes(marker)){
+ console.log('Upstream status handler present; legacy MarkBot patch not required');
+}else if(original.includes(marker)){
  if(!original.includes("['status', handleMarkBotStatus]")||!original.includes("ws.on('CB:status'"))throw new Error('Incomplete status patch');
  console.log('MarkBot status acknowledgement already installed');
 }else{

@@ -240,4 +240,20 @@ test("515 without paired credentials cannot manufacture an authenticated session
  const c=new ConnectionService(new SessionStore(root),()=>{attempts++;return {ev,end(){}} as unknown as WASocket},()=>true);
  try{await c.start(a,{consent:true});ev.emit("connection.update",{connection:"close",lastDisconnect:{error:{output:{statusCode:515}}}});await until(()=>c.status(a).status==="FAILED");expect(attempts).toBe(1);expect(c.status(a).pairing).toBe(false);}finally{await c.close();await rm(root,{recursive:true,force:true})}
 });
+test("saved encryption keys survive a reconnect and stale sockets cannot replace current state",async()=>{
+ const root=await mkdtemp(join(tmpdir(),"markbot-keys-reconnect-"));const a={id:randomUUID(),name:"Admin",role:"ADMIN" as const};
+ const store=new SessionStore(root),sockets:any[]=[],states:any[]=[];
+ const c=new ConnectionService(store,auth=>{states.push(auth);const socket={ev:new EventEmitter(),user:{id:"123:1@s.whatsapp.net"},end(){}};sockets.push(socket);return socket as unknown as WASocket},()=>true,undefined,()=>5,250);
+ try{
+  await c.start(a,{consent:true});sockets[0].ev.emit("connection.update",{connection:"open"});await until(()=>c.status(a).status==="CONNECTED");
+  const key=Buffer.from([1,2,3,4]);const saving=states[0].keys.set({"session":{"test-session":key}});
+  sockets[0].ev.emit("connection.update",{connection:"close",lastDisconnect:{error:{output:{statusCode:428}}}});
+  await until(()=>sockets.length===2);await saving;
+  expect((await states[1].keys.get("session",["test-session"]))["test-session"]).toEqual(key);
+  expect((await store.load(a.id))?.keys["session:test-session"]).toEqual(key);
+  sockets[1].ev.emit("connection.update",{connection:"open"});await until(()=>c.status(a).status==="CONNECTED");
+  sockets[0].ev.emit("connection.update",{connection:"close",lastDisconnect:{error:{output:{statusCode:401}}}});
+  await delay();expect(c.status(a).status).toBe("CONNECTED");expect(await store.load(a.id)).not.toBeNull();
+ }finally{await c.close();await rm(root,{recursive:true,force:true})}
+});
 

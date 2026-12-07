@@ -14,9 +14,19 @@ type Status="IDLE"|"WAITING"|"CONNECTED"|"RECONNECTING"|"DISCONNECTED"|"FAILED"|
 type Session={id:string;storeKey?:string;owner:string;status:Status;qr:string|null;code:string|null;error:string|null;expiresAt:number;socket?:WASocket;timer?:ReturnType<typeof setTimeout>;auth?:Awaited<ReturnType<SessionStore["auth"]>>;attempts:number;lastDisconnectCode?:number;lastDisconnectAt?:number;selected:Map<string,Destination>;groups:Map<string,Destination>;phone?:string;codeRequested:boolean;loadedAt?:number;lastIdentity?:string;resuming?:boolean;pairingRestart?:boolean};
 type Factory=(auth:AuthenticationState)=>WASocket|Promise<WASocket>;
 const logger=pino({level:process.env.MARKBOT_WHATSAPP_LOG_LEVEL??"warn"});
+let cachedWebVersion:{version:Awaited<ReturnType<typeof fetchLatestWaWebVersion>>["version"];until:number}|undefined;
+let versionRequest:Promise<void>|undefined;
+async function webVersion(){
+ if(cachedWebVersion&&Date.now()<cachedWebVersion.until)return cachedWebVersion.version;
+ if(!versionRequest)versionRequest=fetchLatestWaWebVersion({signal:AbortSignal.timeout(8000)}).then(result=>{
+  if(result.isLatest)cachedWebVersion={version:result.version,until:Date.now()+15*60*1000};
+ }).catch(()=>{}).finally(()=>{versionRequest=undefined});
+ await versionRequest;
+ return cachedWebVersion?.version;
+}
 const defaultFactory:Factory=async auth=>{
- const latest=await fetchLatestWaWebVersion({}).catch(()=>({version:undefined,isLatest:false}));
- return makeWASocket({auth,...(latest.isLatest&&latest.version?{version:latest.version}:{}),logger:pino({level:process.env.MARKBOT_WHATSAPP_LOG_LEVEL??"warn"}),syncFullHistory:false,shouldSyncHistoryMessage:history=>history.syncType!==2&&history.syncType!==6,getMessage:async()=>undefined,markOnlineOnConnect:false,generateHighQualityLinkPreview:false});
+ const version=await webVersion();
+ return makeWASocket({auth,...(version?{version}:{}),logger:pino({level:process.env.MARKBOT_WHATSAPP_LOG_LEVEL??"warn"}),syncFullHistory:false,shouldSyncHistoryMessage:history=>history.syncType!==2&&history.syncType!==6,getMessage:async()=>undefined,markOnlineOnConnect:false,generateHighQualityLinkPreview:false});
 };
 export class ConnectionService {
  private sessions=new Map<string,Map<string,Session>>();
@@ -126,6 +136,8 @@ export class ConnectionService {
  private scheduleReconnect(s:Session,immediate=false){
   if(!this.current(s))return;
   if(s.pairingRestart&&Date.now()>=s.expiresAt){s.status="FAILED";s.error="PAIR_TIMEOUT";void this.stop(s);return;}
+  const oldSocket=s.socket;s.socket=undefined;
+  if(oldSocket)try{oldSocket.end(undefined)}catch{}
   this.stopTimer(s);s.status="RECONNECTING";
   const attempt=s.attempts++;
   const wait=immediate?0:this.reconnectDelayMs(attempt);
@@ -172,7 +184,8 @@ export class ConnectionService {
  map.set(cid,s);
  try{s.auth=await this.store.auth(a.id,!!input.resume,storeKey);if(!this.current(s)){await s.auth.close();return this.view()}await this.open(s);if(s.status==="WAITING")s.timer=setTimeout(()=>{if(this.current(s)&&s.status==="WAITING"){if(s.resuming){const socket=s.socket;s.socket=undefined;try{socket?.end(new Error("RESUME_OPEN_TIMEOUT"))}catch{}this.scheduleReconnect(s);}else{s.status="FAILED";s.error="PAIR_TIMEOUT";void this.stop(s)}}},s.resuming?this.reconnectOpenTimeoutMs:180000);return this.view(s)}catch{if(this.current(s)){if(s.resuming&&s.auth)this.scheduleReconnect(s);else{s.status="FAILED";s.error="CONNECT_FAILED";await this.stop(s)}}return this.view(s)}
  }
- private async open(s:Session){const socket=await this.factory(s.auth!.auth);if(!this.current(s)||s.status==="FAILED"||s.status==="DISCONNECTED"||s.status==="PAUSED"){try{socket.end(undefined)}catch{}return}s.socket=socket;
+ private canOpen(s:Session){return this.current(s)&&!["FAILED","DISCONNECTED","PAUSED"].includes(s.status)}
+ private async open(s:Session){await s.auth!.flush();if(!this.canOpen(s))return;const socket=await this.factory(s.auth!.auth);if(!this.canOpen(s)){try{socket.end(undefined)}catch{}return}s.socket=socket;
  const sessionIdentity=()=>{const jid=this.selfJid(s);return jid?hash(jid):null};
  const albums=new MediaAlbumBuffer(items=>{if(!this.current(s)||s.socket!==socket||s.status!=="CONNECTED")return;const actor:Actor={id:s.owner,role:"ADMIN",name:"Administrador"},identity=sessionIdentity();if(!identity)return;if(this.onSelfMediaBatch)void this.onSelfMediaBatch(actor,identity,items).catch(()=>{});else for(const m of items)void this.onSelfMedia?.(actor,identity,m.event,m.kind,m.load).catch(()=>{});});
  socket.ev.on("messages.upsert",event=>{
@@ -228,17 +241,20 @@ export class ConnectionService {
  });
  socket.ev.on("group-participants.update",()=>{if(this.current(s)&&s.socket===socket)s.loadedAt=undefined});
  socket.ev.on("groups.update",()=>{if(this.current(s)&&s.socket===socket)s.loadedAt=undefined});
- socket.ev.on("creds.update",data=>{if(this.current(s)&&s.socket===socket)void s.auth!.update(data).catch(()=>{s.status="FAILED";s.error="CREDENTIAL_STORE_FAILED";void this.stop(s)})});
- socket.ev.on("connection.update",u=>{if(u.connection==="close")albums.clear();if(this.current(s)&&s.socket===socket)void this.update(s,socket,u).catch(error=>{if(!this.current(s))return;logger.warn({connectionId:s.id,error:String(error)},"WhatsApp connection update failed");if(s.status==="CONNECTED"||s.status==="RECONNECTING")this.scheduleReconnect(s);else{s.status="FAILED";s.error="CONNECTION_FAILED";void this.stop(s)}})});
+ socket.ev.on("creds.update",data=>{if(this.current(s)&&s.socket===socket)void s.auth!.update(data).catch(()=>{if(!this.current(s)||s.socket!==socket)return;s.status="FAILED";s.error="CREDENTIAL_STORE_FAILED";void this.stop(s)})});
+ socket.ev.on("messaging-history.status",event=>{if(this.current(s)&&s.socket===socket)logger.warn({connectionId:s.id,syncType:event.syncType,state:event.status,explicit:event.explicit},"WhatsApp history sync state")});
+ socket.ev.on("connection.update",u=>{if(u.connection==="close")albums.clear();if(this.current(s)&&s.socket===socket)void this.update(s,socket,u).catch(error=>{if(!this.current(s)||s.socket!==socket)return;logger.warn({connectionId:s.id,error:String(error)},"WhatsApp connection update failed");if(s.status==="CONNECTED"||s.status==="RECONNECTING")this.scheduleReconnect(s);else{s.status="FAILED";s.error="CONNECTION_FAILED";void this.stop(s)}})});
  }
  private async update(s:Session,socket:WASocket,u:Partial<ConnectionState>){
  if(u.connection)logger.warn({connectionId:s.id,state:u.connection,previous:s.status},"WhatsApp connection state changed");
+ if(u.receivedPendingNotifications)logger.warn({connectionId:s.id},"WhatsApp pending notifications received");
  if(u.isNewLogin&&s.status==="WAITING"&&!s.resuming){s.pairingRestart=true;s.qr=null;s.code=null;}
  if(u.connection==="open")this.stopTimer(s);
  if(u.qr&&s.status==="WAITING"){s.qr=u.qr;if(s.phone&&!s.codeRequested){s.codeRequested=true;s.code=await socket.requestPairingCode(s.phone);s.qr=null}}
  if(u.connection==="open"){const jid=this.selfJid(s);requireThat(jid,"ACCOUNT_IDENTITY_UNAVAILABLE");if(this.allSessions().some(other=>other!==s&&other.status==="CONNECTED"&&this.selfJid(other)===jid)){s.status="FAILED";s.error="ACCOUNT_ALREADY_LINKED";await this.stop(s);return}await s.auth!.activate();const identity=hash(jid);s.lastIdentity=identity;const selected=await this.destinations.load(s.owner,identity);if(!this.current(s)||s.socket!==socket)return;s.selected=selected;s.status="CONNECTED";s.pairingRestart=false;s.qr=null;s.code=null;s.error=null;s.attempts=0;s.loadedAt=undefined;this.stopTimer(s);logger.warn({connectionId:s.id,status:s.status},"WhatsApp connection ready for MarkBot")}
  if(u.connection==="close"){
  s.socket=undefined;s.qr=null;s.code=null;s.groups.clear();s.selected.clear();const code=(u.lastDisconnect?.error as {output?:{statusCode?:number}}|undefined)?.output?.statusCode;s.lastDisconnectCode=code;s.lastDisconnectAt=Date.now();
+ if(code===405)cachedWebVersion=undefined;
  if(code===DisconnectReason.loggedOut){s.status="DISCONNECTED";s.error="LOGGED_OUT";this.ownerMap(s.owner)?.delete(s.id);await this.stop(s);await this.store.remove(s.owner,s.storeKey??s.id);await this.destinations.clear(s.owner,s.lastIdentity);return}
  if(code===DisconnectReason.connectionReplaced){s.status="FAILED";s.error="SESSION_REPLACED";await this.stop(s);return}
  if(code===DisconnectReason.forbidden||code===DisconnectReason.badSession||code===DisconnectReason.multideviceMismatch){s.status="FAILED";s.error="CONNECTION_RESTRICTED_OR_INVALID";await this.stop(s);return}
