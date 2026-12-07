@@ -58,6 +58,7 @@ export class ConnectionService {
  onLabReceipt?: (actor:Actor,identity:string,transportId:string,status:number)=>Promise<void>;
  private selfJid(s?:Session){return directAddress(s?.socket?.user?.id)}
  selfIdentity(a:Actor,connectionId?:string){this.admin(a);const s=this.pick(a.id,connectionId);const jid=s?.status==="CONNECTED"?this.selfJid(s):null;return jid?hash(jid):null}
+ hasConnectedIdentity(a:Actor,identity:string){this.admin(a);return !!this.byIdentity(a.id,identity)}
  identityHash(a:Actor,connectionId?:string){this.admin(a);const s=this.pick(a.id,connectionId);const jid=this.selfJid(s);return s?.lastIdentity??(jid?hash(jid):null)}
  connectedAdmins():Actor[]{const seen=new Set<string>(),out:Actor[]=[];for(const s of this.allSessions())if(s.status==="CONNECTED"&&this.selfJid(s)&&!seen.has(s.owner)){seen.add(s.owner);out.push({id:s.owner,role:"ADMIN",name:"Administrador"})}return out}
  async sendSelf(a:Actor,identity:string,message:string|AnyMessageContent){this.admin(a);const s=this.byIdentity(a.id,identity);requireThat(s?.status==="CONNECTED"&&s.socket,"SELF_CHAT_NOT_CONNECTED");const jid=this.selfJid(s);requireThat(jid,"SELF_CHAT_NOT_AVAILABLE");const messageId=generateMessageIDV2(s.socket.user?.id);this.rememberOutgoing(messageId);const sent=await s.socket.sendMessage(jid,typeof message==="string"?{text:message,linkPreview:null}:message,{messageId});requireThat(sent?.key.id,"SELF_CHAT_SEND_UNCERTAIN");this.rememberOutgoing(sent.key.id);return sent.key.id}

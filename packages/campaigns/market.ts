@@ -20,7 +20,7 @@ import { openness, quote, quoteV2, pricingFactors, brl } from "../pricing";
 import {selectInventory} from "../pricing/inventory";
 import {occurrences,saveOccurrences,sufficientCoverage} from "./recurrence";
 import {observedDemand} from "../pricing/demand";
-import {prepareTrackingLinks,campaignMetrics,publicationCreative} from "../../services/campaign-metrics";
+import {prepareTrackingLinks,campaignMetricsMany,publicationCreative} from "../../services/campaign-metrics";
 import { FakeConnector } from "../../services/whatsapp-connector";
 import { randomBytes } from "node:crypto";
 export type Actor = {
@@ -48,7 +48,7 @@ export class Market {
     public now = () => Date.now(),
     public connector = new FakeConnector(),
   ) {}
-  private scoped<T>(scope:string, fn:(q:Query)=>Promise<T>):Promise<T>{
+  private scoped<T>(scope:string|string[], fn:(q:Query)=>Promise<T>):Promise<T>{
     return this.db.scopedTx ? this.db.scopedTx(scope,fn) : this.db.tx(fn);
   }
   role(a: Actor, r: Actor["role"]) {
@@ -435,7 +435,7 @@ export class Market {
     });
   }
   async cancelCampaign(a:Actor,cid:string){
-    return this.db.tx(async q=>{
+    return this.scoped("campaign:"+cid,async q=>{
       const c=await this.campaign(q,a,cid);
       if(c.status==="CANCELLED")return {status:"CANCELLED"};
       requireThat(["DRAFT","PREVIEW_READY","CREATIVE_APPROVED","NO_INVENTORY","WAIT_ADMIN","QUOTE_READY"].includes(c.status),"CAMPAIGN_LOCKED");
@@ -605,15 +605,19 @@ export class Market {
       let cost=0,coverage=0;
       const ids:string[]=[];
       const slots=await occurrences(q,c as {id:string;scheduled_at:string;budget_cents:number});
+      // Auto-approval reserves inventory. Lock eligible destinations in stable
+      // order after the campaign lock, just as manual approval does.
+      const prepaid=c.mode==="SIMULATED"&&!!await one(q,"SELECT id FROM payments WHERE campaign_id=$1 AND upfront AND status='PAID'",[cid]);
+      const inventory=await all(q,"SELECT d.* FROM destinations d WHERE state='ACTIVE' AND mode=$1 AND ($2::text IS NULL OR d.id=$2) AND (geo_match IS NULL OR geo_match @> $3::jsonb)",[c.mode,c.target_destination_id??null,JSON.stringify(geoSearchKey(c.geo))]);
+      if(prepaid&&q.lockScopes)await q.lockScopes(inventory.map(d=>"destination:"+d.id));
+      const prior=await all(q,"SELECT destination_id,slot_at FROM proposals WHERE campaign_id=$1 AND revision_id=$2",[cid,rev.id]);
+      const existing=new Set(prior.map(p=>p.destination_id+":"+time(p.slot_at)));
       for(const occurrence of slots){
       const slotAt=occurrence.slot_at,at=time(slotAt),slotCampaign={...c,scheduled_at:slotAt};
       const slotBudget=Number(occurrence.budget_cents);
       const candidates = [];
-      for (const d of await all(
-        q,
-        "SELECT d.* FROM destinations d WHERE state='ACTIVE' AND mode=$1 AND ($2::text IS NULL OR d.id=$2) AND (geo_match IS NULL OR geo_match @> $3::jsonb) AND NOT EXISTS(SELECT 1 FROM proposals p WHERE p.campaign_id=$4 AND p.destination_id=d.id AND p.revision_id=$5 AND p.slot_at=$6)",
-        [c.mode,c.target_destination_id??null,JSON.stringify(geoSearchKey(c.geo)),cid,rev.id,slotAt],
-      )) {
+      for (const d of inventory) {
+        if(existing.has(d.id+":"+at))continue;
         if(!geoMatches(c.geo,d.geo))continue;
         const r = await this.rule(q, d.id);
         if (!r || !(await this.eligible(q, slotCampaign, d, r))) continue;
@@ -663,7 +667,7 @@ export class Market {
         await q.query("UPDATE proposals SET pricing_version=$2,pricing_snapshot=$3,approval_deadline=$4,occurrence_id=$5 WHERE id=$1",[pid,config.version,JSON.stringify({members:d.members,category:c.category,geo:c.geo,slotAt,minimumPayoutCents:r.rules.minPayoutCents,parameters:config.parameters,...price,demand}),iso(min(now+hours(24),cutoff)),occurrence.id]);
         await q.query("INSERT INTO audience_snapshots(id,proposal_id,members,stage,captured_at) VALUES($1,$2,$3,'OFFER',$4) ON CONFLICT(proposal_id,stage) DO NOTHING",[id(),pid,d.members,iso(now)]);
         await this.proposalEvent(q,pid,null,"OFFERED",a.id,"MATCHED");
-        if(r.rules.autoApprove===true&&c.mode==="SIMULATED"&&await one(q,"SELECT id FROM payments WHERE campaign_id=$1 AND upfront AND status='PAID'",[cid])){
+        if(r.rules.autoApprove===true&&prepaid){
           await q.query("UPDATE proposals SET status='HELD',decision_at=$2,hold_until=$3 WHERE id=$1",[pid,iso(now),iso(at-hours(4))]);
           await this.proposalEvent(q,pid,"OFFERED","HELD",d.admin_id,"AUTO_APPROVAL");
           await this.event(q,d.admin_id,"AUTO_APPROVED_BY_GROUP_RULES",pid);
@@ -730,7 +734,9 @@ export class Market {
     );
   }
   async ack(a: Actor, nid: string) {
-    return this.db.tx(async (q) => {
+    const scope=await one(this.db,"SELECT p.campaign_id FROM outbox o LEFT JOIN proposals p ON p.id=o.proposal_id WHERE o.id=$1 AND o.user_id=$2",[nid,a.id]);
+    requireThat(scope,"NOT_FOUND",404);
+    return this.scoped(scope.campaign_id?"campaign:"+scope.campaign_id:"notification:"+nid,async (q) => {
       const n = await one(
         q,
         "SELECT * FROM outbox WHERE id=$1 AND user_id=$2",
@@ -767,7 +773,9 @@ export class Market {
     decision: "APPROVE" | "REJECT" | "CHANGE",
   ) {
     this.role(a, "ADMIN");
-    return this.db.tx(async (q) => {
+    const scope=await one(this.db,"SELECT campaign_id,destination_id FROM proposals WHERE id=$1 AND admin_id=$2",[pid,a.id]);
+    requireThat(scope,"NOT_FOUND",404);
+    return this.scoped(["campaign:"+scope.campaign_id,"destination:"+scope.destination_id],async (q) => {
       const p = await one(
         q,
         "SELECT * FROM proposals WHERE id=$1 AND admin_id=$2",
@@ -919,7 +927,7 @@ export class Market {
   }
   async checkout(a: Actor, cid: string, digest: string) {
     this.dev();
-    return this.db.tx(async (q) => {
+    return this.scoped("campaign:"+cid,async (q) => {
       const c = await this.campaign(q, a, cid);
       requireThat(
         c.status === "QUOTE_READY" &&
@@ -992,7 +1000,9 @@ export class Market {
   ) {
     this.role(a, "OPERATOR");
     this.dev();
-    return this.db.tx(async (q) => {
+    const scope=await one(this.db,"SELECT campaign_id FROM payments WHERE provider_ref=$1",[ref]);
+    requireThat(scope,"PAYMENT_NOT_FOUND",404);
+    return this.scoped("campaign:"+scope.campaign_id,async (q) => {
       const p = await one(q, "SELECT * FROM payments WHERE provider_ref=$1", [
         ref,
       ]);
@@ -1010,18 +1020,8 @@ export class Market {
               ["CREATED", "CONFIRMED"].includes(provider.state),
         "PAYMENT_PROVIDER_MISMATCH",
       );
-      if (
-        await one(
-          q,
-          "SELECT event_id FROM inbox WHERE source='PAYMENT_SANDBOX' AND event_id=$1",
-          [eventId],
-        )
-      )
-        return { status: p.status, duplicate: true };
-      await q.query(
-        "INSERT INTO inbox(source,event_id) VALUES('PAYMENT_SANDBOX',$1)",
-        [eventId],
-      );
+      const receipt=await one(q,"INSERT INTO inbox(source,event_id) VALUES('PAYMENT_SANDBOX',$1) ON CONFLICT DO NOTHING RETURNING event_id",[eventId]);
+      if(!receipt)return {status:p.status,duplicate:true};
       if (p.status === "PAID" || p.status === "LATE_PAYMENT_REFUND_REQUIRED")
         return { status: p.status, duplicate: true };
       if(p.upfront){
@@ -1397,31 +1397,24 @@ export class Market {
   }
   async report(a: Actor, cid: string) {
     const c = await this.campaign(this.db, a, cid);
-    const creative = await one(this.db,"SELECT content,revision,approved_at FROM creatives WHERE campaign_id=$1 ORDER BY (id=$2) DESC NULLS LAST,revision DESC LIMIT 1",[cid,c.approved_revision_id??null]);
-    const placements = await all(
-      this.db,
-      "SELECT p.id,p.destination_id,p.status,p.members,p.gross_cents,p.slot_at,l.status AS delivery_status,l.evidence FROM proposals p LEFT JOIN deliveries l ON l.proposal_id=p.id WHERE p.campaign_id=$1",
-      [cid],
-    );
-    const payment = await one(
-      this.db,
-      "SELECT provider_ref,amount_cents,status,expires_at,local_demo,unused_refund_cents FROM payments WHERE campaign_id=$1",
-      [cid],
-    );
-    return {
-      campaign: c,
-      creative: creative?.content ?? null,
-      occurrences: (await occurrences(this.db,c as {id:string;scheduled_at:string;budget_cents:number})).map(s=>({scheduledAt:s.slot_at,budgetCents:s.budget_cents,publications:placements.filter(p=>time(p.slot_at)===time(s.slot_at)&&["PUBLISHED","SETTLED"].includes(p.status)).length})),
-      placements,
-      payment: payment ?? null,
-      potentialAudience: placements
-        .filter((p) => ["BOOKED", "PUBLISHED", "SETTLED"].includes(p.status))
-        .reduce((n, p) => n + p.members, 0),
-      ...await campaignMetrics(this.db,cid),
-      simulatedPublications: placements.filter(
-        (p) => p.evidence?.mode === "SIMULATED",
-      ).length,
-    };
+    return (await this.reportRows([c]))[0];
+  }
+  async reports(a:Actor){return this.reportRows(await this.listCampaigns(a))}
+  private async reportRows(campaigns:Row[]){
+    if(!campaigns.length)return [];
+    const ids=campaigns.map(c=>String(c.id));
+    const creatives=await all(this.db,"SELECT DISTINCT ON (r.campaign_id) r.campaign_id,r.content FROM creatives r JOIN campaigns c ON c.id=r.campaign_id WHERE r.campaign_id=ANY($1::text[]) ORDER BY r.campaign_id,(r.id=c.approved_revision_id) DESC NULLS LAST,r.revision DESC",[ids]);
+    const placements=await all(this.db,"SELECT p.campaign_id,p.id,p.destination_id,p.status,p.members,p.gross_cents,p.slot_at,l.status AS delivery_status,l.evidence FROM proposals p LEFT JOIN deliveries l ON l.proposal_id=p.id WHERE p.campaign_id=ANY($1::text[])",[ids]);
+    const payments=await all(this.db,"SELECT campaign_id,provider_ref,amount_cents,status,expires_at,local_demo,unused_refund_cents FROM payments WHERE campaign_id=ANY($1::text[])",[ids]);
+    const slots=await all(this.db,"SELECT campaign_id,slot_at,budget_cents FROM campaign_occurrences WHERE campaign_id=ANY($1::text[]) ORDER BY slot_at",[ids]);
+    const metrics=await campaignMetricsMany(this.db,ids);
+    const group=(rows:Row[])=>{const map=new Map<string,Row[]>();for(const row of rows){const key=String(row.campaign_id);let list=map.get(key);if(!list)map.set(key,list=[]);list.push(row);}return map};
+    const byCreative=new Map(creatives.map(r=>[r.campaign_id,r])),byPayment=new Map(payments.map(r=>[r.campaign_id,r])),byPlacement=group(placements),bySlot=group(slots);
+    return campaigns.map(c=>{
+      const placed=byPlacement.get(c.id)??[],counts=new Map<number,number>();
+      for(const p of placed)if(["PUBLISHED","SETTLED"].includes(p.status)){const t=time(p.slot_at);counts.set(t,(counts.get(t)??0)+1);}
+      return {campaign:c,creative:byCreative.get(c.id)?.content??null,occurrences:(bySlot.get(c.id)??[{slot_at:c.scheduled_at,budget_cents:c.budget_cents}]).map(s=>({scheduledAt:s.slot_at,budgetCents:s.budget_cents,publications:counts.get(time(s.slot_at))??0})),placements:placed,payment:byPayment.get(c.id)??null,potentialAudience:placed.filter(p=>["BOOKED","PUBLISHED","SETTLED"].includes(p.status)).reduce((n,p)=>n+p.members,0),...metrics.get(c.id)!,simulatedPublications:placed.filter(p=>p.evidence?.mode==="SIMULATED").length};
+    });
   }
   async listCampaigns(a: Actor) {
     this.role(a, "ADVERTISER");

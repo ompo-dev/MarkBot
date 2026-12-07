@@ -12,3 +12,9 @@ CREATE INDEX IF NOT EXISTS destinations_geo_match_idx ON destinations USING gin(
 CREATE INDEX IF NOT EXISTS destinations_active_mode_idx ON destinations(mode) WHERE state='ACTIVE';
 ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS geo_match jsonb;
 CREATE INDEX IF NOT EXISTS campaigns_geo_match_idx ON campaigns USING gin(geo_match jsonb_path_ops);
+CREATE INDEX IF NOT EXISTS proposals_campaign_status_idx ON proposals(campaign_id,status);
+CREATE INDEX IF NOT EXISTS proposals_open_hold_idx ON proposals(campaign_id,hold_until) WHERE status='HELD';
+CREATE INDEX IF NOT EXISTS proposals_offered_expiry_idx ON proposals(expires_at) WHERE status='OFFERED';
+CREATE INDEX IF NOT EXISTS proposals_held_expiry_idx ON proposals(hold_until) WHERE status='HELD';
+CREATE INDEX IF NOT EXISTS outbox_user_created_idx ON outbox(user_id,created_at DESC);
+CREATE INDEX IF NOT EXISTS campaigns_waiting_idx ON campaigns(id) WHERE status IN ('WAIT_ADMIN','QUOTE_READY');

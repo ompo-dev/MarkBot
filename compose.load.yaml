@@ -60,7 +60,10 @@ services:
       - ./scripts/load-marketplace.ts:/app/scripts/load-marketplace.ts:ro
       - ./scripts/load-adversarial.ts:/app/scripts/load-adversarial.ts:ro
       - ./scripts/load-queue-test.ts:/app/scripts/load-queue-test.ts:ro
+      - ./scripts/load-contention.ts:/app/scripts/load-contention.ts:ro
       - ./packages:/app/packages:ro
+      - ./services:/app/services:ro
+      - ./apps/api:/app/apps/api:ro
       - ./.data/load-results:/results
     mem_limit: 1536m
     depends_on:

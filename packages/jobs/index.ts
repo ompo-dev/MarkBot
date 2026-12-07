@@ -43,15 +43,16 @@ export class Jobs {
  async relay(){
   // Market tick scans all due work; durably group its wake-up signals.
   // WhatsApp flush has bounded per-admin work and keeps individual jobs.
-  await this.db.tx(async q=>{
-   await q.query("UPDATE job_outbox SET batch_id=$1 WHERE id IN (SELECT id FROM job_outbox WHERE queue='market' AND completed_at IS NULL AND batch_id IS NULL AND enqueued_at IS NULL ORDER BY created_at,id LIMIT 500)",[randomUUID()]);
-  });
+  // Claim with a row predicate, not the marketplace-wide transaction fence.
+  // Recheck the predicate on UPDATE after concurrent row locks are released.
+  await this.db.query("UPDATE job_outbox SET batch_id=$1 WHERE batch_id IS NULL AND enqueued_at IS NULL AND completed_at IS NULL AND id IN (SELECT id FROM job_outbox WHERE queue='market' AND completed_at IS NULL AND batch_id IS NULL AND enqueued_at IS NULL ORDER BY created_at,id LIMIT 500)",[randomUUID()]);
   const rows=await all(this.db,"SELECT id,queue,kind,batch_id FROM job_outbox WHERE completed_at IS NULL AND (enqueued_at IS NULL OR enqueued_at<now()-interval '1 minute') ORDER BY created_at,id LIMIT 500");
   for(const kind of ["market","whatsapp"] as const){
    const selected=rows.filter(r=>r.queue===kind);
    const batches=[...new Set(selected.filter(r=>r.batch_id).map(r=>String(r.batch_id)))];
    const singles=selected.filter(r=>!r.batch_id);
    // Stable job identifiers preserve retry visibility even after relay restarts.
+   if(!batches.length&&!singles.length)continue;
    await this.queues[kind].addBulk([...batches.map(b=>({name:"tick",data:{outboxBatchId:b},opts:{jobId:"outbox-batch-"+b}})),...singles.map(r=>({name:r.kind,data:{outboxId:r.id},opts:{jobId:"outbox-"+r.id}}))]);
    if(batches.length)await this.db.query("UPDATE job_outbox SET enqueued_at=now() WHERE batch_id=ANY($1::text[]) AND completed_at IS NULL",[batches]);
    if(singles.length)await this.db.query("UPDATE job_outbox SET enqueued_at=now() WHERE id=ANY($1::text[]) AND completed_at IS NULL",[singles.map(r=>r.id)]);

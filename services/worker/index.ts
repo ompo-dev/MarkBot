@@ -5,9 +5,12 @@ import {writeFile} from "node:fs/promises";
 const db=await openDb(),m=new Market(db),url=process.env.REDIS_URL;
 if(!url)throw Error("REDIS_URL_REQUIRED");
 const jobs=new Jobs(db,url);
-await jobs.start("market",async()=>{await m.tick();await db.query("DELETE FROM ai_self_sessions WHERE expires_at<=now()");await db.query("DELETE FROM ai_self_menus WHERE expires_at<=now()");await db.query("DELETE FROM ai_self_events WHERE created_at<now()-interval '7 days'");});
-let busy=false;
-const timer=setInterval(async()=>{if(busy)return;busy=true;try{await jobs.relay();await writeFile("/tmp/markbot-worker-health",String(Date.now()))}catch(e){console.error("outbox relay failed",e instanceof Error?e.name:"unknown")}finally{busy=false}},2000);
+let lastCleanup=0;
+await jobs.start("market",async()=>{await m.tick();if(Date.now()-lastCleanup>=60000){await db.query("DELETE FROM ai_self_sessions WHERE expires_at<=now()");await db.query("DELETE FROM ai_self_menus WHERE expires_at<=now()");await db.query("DELETE FROM ai_self_events WHERE created_at<now()-interval '7 days'");lastCleanup=Date.now();}});
+let active:Promise<void>|undefined,stopping=false;
+function relay(){if(active||stopping)return;active=(async()=>{try{await jobs.relay();await writeFile("/tmp/markbot-worker-health",String(Date.now()))}catch(e){console.error("outbox relay failed",e instanceof Error?e.name:"unknown")}finally{active=undefined}})();}
+relay();
+const timer=setInterval(relay,2000);
 console.log("MarkBot market worker ready");
-const shutdown=async()=>{clearInterval(timer);await jobs.close();await db.close();process.exit(0)};
+const shutdown=async()=>{if(stopping)return;stopping=true;clearInterval(timer);await active;await jobs.close();await db.close();process.exit(0)};
 process.on("SIGINT",shutdown);process.on("SIGTERM",shutdown);

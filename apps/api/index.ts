@@ -57,6 +57,11 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
     requireThat(actor,'REMOTE_VIEW_UNAVAILABLE',403);return actor as Actor;
   };
   const overviewActor=(request:Request)=>process.env.MARKBOT_REMOTE_HOST&&request.headers.get('host')===process.env.MARKBOT_REMOTE_HOST?remoteActor(request):auth(request);
+  // Authenticate before taking a read snapshot. Nested primary-pool acquisition
+  // inside a fallback transaction could otherwise exhaust every connection.
+  const authorizedRead=async<T>(request:Request,f:(model:Market,a:Actor)=>Promise<T>)=>{
+    const a=await auth(request);return query(model=>f(model,a));
+  };
   const owner=(a:Actor)=>isOwner(a,process.env.MARKBOT_OWNER_ID);
   const command=async<T>(request:Request,payload:unknown,execute:(actor:Actor)=>Promise<T>):Promise<T>=>{
     const actor=await auth(request);
@@ -78,7 +83,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
         },
       }),
     )
-    .onError(({ error, set }) => {
+    .onError(({ error, set, code }) => {
       if (error instanceof DomainError) {
         set.status = error.status;
         return { error: error.code };
@@ -87,6 +92,8 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
         set.status = 400;
         return { error: "INVALID_INPUT", issues: error.issues };
       }
+      if(code==="NOT_FOUND"){set.status=404;return {error:"NOT_FOUND"};}
+      if(code==="PARSE"||code==="VALIDATION"){set.status=400;return {error:"INVALID_INPUT"};}
       if ("code" in error && error.code === "23505") {
         set.status = 409;
         return { error: "CONFLICT" };
@@ -128,8 +135,8 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
         }),
     )
     .get("/health", async () => {
-      await m.db.query("SELECT 1");
-      if (lease) requireThat(await lease.ping() === "PONG", "REDIS_UNAVAILABLE", 503);
+      try{await m.db.query("SELECT 1");}catch{throw new DomainError("DATABASE_UNAVAILABLE",503);}
+      if (lease) {try{requireThat(await lease.ping() === "PONG", "REDIS_UNAVAILABLE", 503);}catch{throw new DomainError("REDIS_UNAVAILABLE",503);}}
       return {
         status: "ok",
         mode: "SANDBOX",
@@ -210,7 +217,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
     .get("/v1/connector/whatsapp", async ({request}) => {const actor=await auth(request);return {...connector.status(actor),saved:await connector.hasSaved(actor),connections:await connector.list(actor)};})
     .get("/v1/connector/whatsapp/self", async ({request}) => selfChat.status(await auth(request)))
     .get("/v1/connector/whatsapp/self/metrics", async ({request}) => selfChat.metrics(await auth(request)))
-    .post("/v1/connector/whatsapp/self/consent", async ({request,body}) => command(request,body,a=>selfChat.consent(a,z.object({enabled:z.boolean()}).strict().parse(body).enabled)))
+    .post("/v1/connector/whatsapp/self/consent", async ({request,body}) => {const b=z.object({enabled:z.boolean(),connectionId:z.string().min(1).max(64).optional()}).strict().parse(body);return command(request,b,a=>selfChat.consent(a,b.enabled,b.connectionId));})
     .post("/v1/connector/whatsapp/self/test", async ({request}) => command(request,null,a=>selfChat.test(a)))
     .post("/v1/connector/whatsapp/self/rich-test", async ({request,body}) => {const b=z.object({format:z.enum(["BUTTONS","LIST","CTA","CAROUSEL"]),variant:z.enum(["NATIVE","CARD","TEXT"]).default("NATIVE")}).strict().parse(body);return command(request,b,a=>selfChat.richTest(a,b.format,b.variant))})
     .post("/v1/connector/whatsapp/self/native-consent", async ({request,body}) => command(request,body,a=>selfChat.nativeConsent(a,z.object({enabled:z.boolean()}).strict().parse(body).enabled)))
@@ -260,7 +267,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       };
     }))
     .get("/v1/notifications", async ({ request }) =>
-      query(async model=>model.notifications(await auth(request))),
+      authorizedRead(request,(model,a)=>model.notifications(a)),
     )
     .post("/v1/notifications/:id/ack", async ({ request, params }) =>
       command(request,null,a=>m.ack(a,sid.parse(params.id))),
@@ -292,7 +299,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       return new Response(new Uint8Array(media.bytes),{headers:{"Content-Type":media.mime,"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
     })
     .get("/v1/campaigns", async ({ request }) =>
-      query(async model=>(await model.listCampaigns(await auth(request))).map(campaignPublic)),
+      authorizedRead(request,async(model,a)=>(await model.listCampaigns(a)).map(campaignPublic)),
     )
     .post("/v1/campaigns", async ({ request, body }) =>
       command(request,body,a=>m.createCampaign(a,body)),
@@ -343,7 +350,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       )),
     )
     .get("/v1/campaigns/:id/report", async ({ request, params }) =>
-      query(async model=>reportPublic(await model.report(await auth(request), sid.parse(params.id)))),
+      authorizedRead(request,async(model,a)=>reportPublic(await model.report(a,sid.parse(params.id)))),
     )
     .post("/v1/campaigns/:id/disputes", async ({ request, params, body }) =>
       command(request,body,a=>m.dispute(
@@ -353,7 +360,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       )),
     )
     .get("/v1/admin/destinations", async ({ request }) =>
-      query(async model=>model.listDestinations(await auth(request))),
+      authorizedRead(request,(model,a)=>model.listDestinations(a)),
     )
     .post("/v1/admin/destinations", async ({ request, body }) =>
       command(request,body,a=>m.createDestination(a,body)),
@@ -370,7 +377,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       command(request,null,a=>m.pauseDestination(a,sid.parse(params.id),true)),
     )
     .get("/v1/admin/connections", async ({ request }) =>
-      query(async model=>model.connections(await auth(request))),
+      authorizedRead(request,(model,a)=>model.connections(a)),
     )
     .post("/v1/admin/connections/pairing-intents", async ({ request }) =>
       command(request,null,a=>m.createConnection(a)),
@@ -379,7 +386,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       command(request,null,a=>m.revokeConnection(a,sid.parse(params.id))),
     )
     .get("/v1/proposals", async ({ request }) =>
-      query(async model=>model.proposals(await auth(request))),
+      authorizedRead(request,(model,a)=>model.proposals(a)),
     )
     .post("/v1/proposals/:id/approve", async ({ request, params }) =>
       command(request,null,a=>m.decide(a,sid.parse(params.id),"APPROVE")),
@@ -398,7 +405,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       )),
     )
     .get("/v1/admin/earnings", async ({ request }) =>
-      query(async model=>model.earnings(await auth(request))),
+      authorizedRead(request,(model,a)=>model.earnings(a)),
     )
     .get("/v1/admin/overview", async ({ request, query: q }) => {
       const a = await overviewActor(request);
@@ -436,10 +443,11 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
         list.push(p);
         proposalsByDest.set(p.destination_id, list);
       }
-      const seenDestIds = new Set<string>();
+      const seenDestIds = new Set<string>(),seenGroupKeys=new Set<string>();
       const groups: any[] = [];
       const pushGroup = (d: any, extra?: { key?: string; live?: boolean }) => {
         if (d.id) seenDestIds.add(d.id);
+        if(extra?.key)seenGroupKeys.add(extra.key);
         const list = d.id ? (proposalsByDest.get(d.id) ?? []) : [];
         const pendingProposals = list.filter((p) => p.status === "OFFERED");
         const pastProposals = list.filter((p) => p.status !== "OFFERED");
@@ -468,7 +476,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
         else pushGroup({ external_id: ext, name: cr.name, members: cr.members, kind: cr.kind, state: "SELECTED" }, { key: cr.destination_key });
       }
       for (const lg of liveGroups) {
-        if (!groups.some((g) => g.key === lg.key)) {
+        if (!seenGroupKeys.has(lg.key)) {
           pushGroup({ external_id: lg.key, name: lg.name, members: lg.members, kind: lg.kind, state: lg.selected ? "SELECTED" : "AVAILABLE" }, { key: lg.key, live: true });
         }
       }
@@ -499,10 +507,9 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
         m.role(a, "ADVERTISER");
       }
       const advActor: Actor = { id: advId, role: "ADVERTISER", name: a.name };
-      const campaigns = await m.listCampaigns(advActor);
-      const out = await Promise.all(
-        campaigns.map(async (c) => {
-          const rep = await m.report(advActor, c.id);
+      const reports=await query(model=>model.reports(advActor));
+      const out = reports.map(rep => {
+          const c=rep.campaign;
           return {
             ...campaignPublic(c),
             preview:rep.creative,
@@ -516,8 +523,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
             ...distributionPublic(rep.placements),
             actualViews:rep.actualViews,clicks:rep.clicks,conversions:rep.conversions,conversionValueCents:rep.conversionValueCents,spentCents:rep.spentCents,clickScope:rep.clickScope,conversionScope:rep.conversionScope,
           };
-        }),
-      );
+        });
       return {
         campaigns: out,
         summary: {

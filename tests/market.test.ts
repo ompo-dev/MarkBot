@@ -516,6 +516,26 @@ test("indexed geographic matching preserves accent and case equivalence",async()
   await m.configureGroup(f.admin,f.d.id,"FOOD",{...original,city:original.city.toUpperCase().replace("CIDADE","CIDADÉ")},rules);
   expect((await m.match(f.adv,f.c.id)).offers).toBe(1);
 });
+test("self-chat consent follows the explicitly selected connected identity",async()=>{
+  const a=await m.createUser("Multi-account consent","ADMIN"),sent:string[]=[];
+  const connector={selfIdentity:(_a:unknown,cid?:string)=>cid==="second"?"identity-second":"identity-first",hasConnectedIdentity:(_a:unknown,i:string)=>["identity-first","identity-second"].includes(i),sendSelf:async(_a:unknown,i:string)=>{sent.push(i);return id()}} as unknown as ConnectionService;
+  const self=new SelfChat(m,connector);
+  expect((await self.consent(a,true,"second")).enabled).toBe(true);
+  expect((await self.status(a,"first")).enabled).toBe(false);
+  expect((await self.status(a)).enabled).toBe(true);
+  await self.test(a);
+  expect(sent).toEqual(["identity-second"]);
+  expect((await one(db,"SELECT identity_hash FROM self_chat_consent WHERE admin_id=$1",[a.id])).identity_hash).toBe("identity-second");
+});
+test("batched reports preserve the single-report data and scope",async()=>{
+  const f=await setup(),other=await setup();
+  const before=db.metrics!.reads;
+  const rows=await m.reports(f.adv);
+  expect(db.metrics!.reads-before).toBe(7);
+  expect(rows.length).toBe(1);
+  expect(rows[0]).toEqual(await m.report(f.adv,f.c.id));
+  expect(rows.some(r=>r.campaign.id===other.c.id)).toBe(false);
+});
 test("recurrence books separate slots with one payment and never publishes twice",async()=>{
  const saved=now;
  try{

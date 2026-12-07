@@ -1,0 +1,120 @@
+name: markbot-infra-review
+services:
+  postgres:
+    image: postgres:17-alpine
+    entrypoint: ["/bin/sh","/etc/markbot/primary.sh"]
+    environment:
+      POSTGRES_DB: markbot_load
+      POSTGRES_USER: markbot
+      POSTGRES_PASSWORD: isolated-review-only
+    volumes:
+      - pg-review:/var/lib/postgresql/data
+      - ./infra/postgres/primary.sh:/etc/markbot/primary.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U markbot -d markbot_load"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks: [isolated]
+  postgres-read:
+    image: postgres:17-alpine
+    entrypoint: ["/bin/sh","/etc/markbot/replica.sh"]
+    environment:
+      POSTGRES_PASSWORD: isolated-review-only
+    volumes:
+      - pg-read-review:/var/lib/postgresql/data
+      - ./infra/postgres/replica.sh:/etc/markbot/replica.sh:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL","psql -U markbot -d markbot_load -Atc 'SELECT pg_is_in_recovery()' | grep -qx t"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks: [isolated]
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server","--appendonly","yes","--appendfsync","everysec","--maxmemory-policy","noeviction"]
+    volumes: [redis-review:/data]
+    healthcheck:
+      test: ["CMD","redis-cli","ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    networks: [isolated]
+  api:
+    image: markbot-api:latest
+    command: ["bun","apps/api/index.ts"]
+    environment: &testenv
+      DATABASE_URL: postgresql://markbot:isolated-review-only@postgres:5432/markbot_load
+      READ_DATABASE_URL: postgresql://markbot:isolated-review-only@postgres-read:5432/markbot_load
+      REDIS_URL: redis://redis:6379
+      MARKBOT_MODE: development
+      MARKBOT_LOCAL_QR: "true"
+      MARKBOT_LOAD_ISOLATED: "yes"
+      MARKBOT_PRICING_VERSION: "2"
+      MARKBOT_CONNECTOR_LAB: "false"
+      MARKBOT_AI_AVAILABLE: "false"
+      MARKBOT_TRACKING_ENABLED: "false"
+      MEDIA_DIR: /tmp/review-media
+      CONNECTOR_DIR: /tmp/review-connector
+      HOST: 0.0.0.0
+      PORT: 3000
+    volumes: &source
+      - ./packages:/app/packages:ro
+      - ./services:/app/services:ro
+      - ./apps/api:/app/apps/api:ro
+      - ./scripts:/app/scripts:ro
+      - ./.data/load-results:/results
+    depends_on:
+      postgres:
+        condition: service_healthy
+      postgres-read:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD","bun","-e","if(!(await fetch('http://localhost:3000/health')).ok)process.exit(1)"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks: [isolated]
+  worker:
+    image: markbot-api:latest
+    command: ["bun","services/worker/index.ts"]
+    environment: *testenv
+    volumes: *source
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD","bun","-e","if(Date.now()-Number(await Bun.file('/tmp/markbot-worker-health').text())>30000)process.exit(1)"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks: [isolated]
+  web:
+    image: markbot-web:latest
+    volumes:
+      - ./apps/web/dist:/usr/share/nginx/html:ro
+      - ./infra/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    ports: ["127.0.0.1:39001:80"]
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [isolated,web-access]
+  runner:
+    image: markbot-api:latest
+    command: ["bun","scripts/check-stack-review.ts"]
+    environment: *testenv
+    volumes: *source
+    networks: [isolated]
+networks:
+  isolated:
+    internal: true
+  web-access: {}
+volumes:
+  pg-review:
+  pg-read-review:
+  redis-review:

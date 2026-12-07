@@ -8,10 +8,11 @@ export interface Query {
     sql: string,
     params?: unknown[],
   ): Promise<{ rows: T[] }>;
+  lockScopes?(scopes: string[]): Promise<void>;
 }
 export interface Database extends Query {
   tx<T>(fn: (q: Query) => Promise<T>): Promise<T>;
-  scopedTx?<T>(scope: string, fn: (q: Query) => Promise<T>): Promise<T>;
+  scopedTx?<T>(scope: string | string[], fn: (q: Query) => Promise<T>): Promise<T>;
   readTx?<T>(fn:(q:Query)=>Promise<T>):Promise<T>;
   metrics?:{reads:number;writes:number;other:number;globalTx?:number;scopedTx?:number;poolWaitMs?:number;lockWaitMs?:number;poolWaitMaxMs?:number;lockWaitMaxMs?:number};
   close(): Promise<void>;
@@ -26,7 +27,7 @@ export async function openDb(
   if (url) {
     const pool = new Pool({ connectionString: url });
     const query: Query["query"] = async (sql, params = []) =>{count(sql);return pool.query(sql, params);};
-    const transaction = async <T>(fn: (q: Query) => Promise<T>, scope?: string) => {
+    const transaction = async <T>(fn: (q: Query) => Promise<T>, scope?: string | string[]) => {
       const poolStarted=performance.now();
       const c = await pool.connect();
       const poolWait=performance.now()-poolStarted;
@@ -34,17 +35,20 @@ export async function openDb(
       try {
         await c.query("BEGIN");
         const lockStarted=performance.now();
+        const lockScopes=async(scopes:string[])=>{
+          for(const key of [...new Set(scopes)].sort())await c.query("SELECT pg_advisory_xact_lock(619061,hashtext($1))",[key]);
+        };
         // Cross-aggregate operations retain the exclusive fence; independent
         // operations share it and serialize only on their own aggregate.
         if (scope === undefined) await c.query("SELECT pg_advisory_xact_lock(619060)");
         else {
           await c.query("SELECT pg_advisory_xact_lock_shared(619060)");
-          await c.query("SELECT pg_advisory_xact_lock(619061,hashtext($1))", [scope]);
+          await lockScopes(typeof scope==="string"?[scope]:scope);
         }
         const lockWait=performance.now()-lockStarted;
         metrics.lockWaitMs+=lockWait;metrics.lockWaitMaxMs=Math.max(metrics.lockWaitMaxMs,lockWait);
         if(scope===undefined)metrics.globalTx++;else metrics.scopedTx++;
-        const result = await fn({query:async(sql,params=[])=>{count(sql);return c.query(sql,params)}});
+        const result = await fn({query:async(sql,params=[])=>{count(sql);return c.query(sql,params)},lockScopes});
         await c.query("COMMIT");
         return result;
       } catch (e) {

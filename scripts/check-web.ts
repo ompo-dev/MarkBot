@@ -1,19 +1,23 @@
 import {chromium} from "playwright-core";
 import {existsSync} from "node:fs";
 import {resolve} from "node:path";
+import {createMockDashboard} from "../apps/web/dashboard-mock";
 const edge=process.env.CHROMIUM_PATH??"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
 const browser=await chromium.launch({executablePath:existsSync(edge)?edge:undefined,headless:true,args:["--no-first-run"]});
 const errors:string[]=[];
 let status="IDLE",method="",disconnects=0,consents=0;
+const connectionId="00000000-0000-4000-8000-000000000001";
+const mock=createMockDashboard();
+let largeDashboard=false,ownerEnabled=false;
 const root=resolve("apps/web/dist"),server=Bun.serve({hostname:"127.0.0.1",port:0,fetch(req){
  const path=new URL(req.url).pathname;
  const json=(v:unknown)=>Response.json(v);
  if(path==="/v1/local/session")return json({ok:true});
- if(path==="/v1/local/qr"||path==="/v1/connector/whatsapp")return json({status,enabled:true,qrAvailable:status==="WAITING"&&method==="qr",code:status==="WAITING"&&method==="code"?"ABCD1234":null});
+ if(path==="/v1/local/qr"||path==="/v1/connector/whatsapp"){const state={id:status==="IDLE"?null:connectionId,status,enabled:true,qrAvailable:status==="WAITING"&&method==="qr",code:status==="WAITING"&&method==="code"?"ABCD1234":null};return json({...state,connections:status==="IDLE"?[]:[state]});}
  if(path==="/v1/connector/whatsapp/qr")return new Response(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aG0kAAAAASUVORK5CYII=","base64"),{headers:{"Content-Type":"image/png"}});
  if(path==="/v1/connector/whatsapp/disconnect"){disconnects++;status="IDLE";return json({status});}
- if(path==="/v1/connector/whatsapp/self/consent"){consents++;return json({enabled:true});}
- if(path==="/v1/connector/whatsapp/link")return req.json().then((v:any)=>{method=v.phone?"code":"qr";status="WAITING";return json({status});});
+ if(path==="/v1/connector/whatsapp/self/consent")return req.json().then((v:any)=>{if(v.connectionId!==connectionId)return Response.json({error:"WRONG_CONNECTION"},{status:409});consents++;return json({enabled:true});});
+ if(path==="/v1/connector/whatsapp/link")return req.json().then((v:any)=>{method=v.phone?"code":"qr";status="WAITING";return json({id:connectionId,status});});
  if(path==="/v1/connector/whatsapp/cancel"){status="IDLE";return json({status});}
  if(path==="/v1/me")return json({id:"demo",name:"Administrador teste",role:"ADMIN"});
  if(path==="/v1/chat")return json({reply:"Olá!"});
@@ -21,6 +25,11 @@ const root=resolve("apps/web/dist"),server=Bun.serve({hostname:"127.0.0.1",port:
  if(path==="/v1/connector/whatsapp/self/metrics")return json({accepted:0,serverAck:0,deviceDelivered:0,readReported:0,uncertain:0});
  if(path==="/v1/connector/whatsapp/groups")return json([{key:"demo",name:"Grupo teste",kind:"GROUP",members:20,selected:false}]);
  if(path==="/v1/admin/earnings")return json({earnedCents:0,availableCents:0});
+ if(path==="/v1/admin/overview")return mock("/v1/admin/overview?connectionId=mock-account-1").then(v=>json(largeDashboard?{...v,groups:Array.from({length:125},(_,i)=>({...v.groups[i%v.groups.length],id:"test-group-"+i,name:"Grupo "+String(i).padStart(3,"0")}))}:v));
+ if(path==="/v1/advertiser/overview")return mock(path).then(v=>json(largeDashboard?{...v,campaigns:Array.from({length:125},(_,i)=>({...v.campaigns[i%v.campaigns.length],id:"test-campaign-"+i,title:"Campanha "+String(i).padStart(3,"0")})),summary:{...v.summary,totalCampaigns:125}}:v));
+ if(path==="/v1/dashboard/capabilities")return json({owner:ownerEnabled});
+ if(path==="/v1/owner/overview"||path.startsWith("/v1/owner/campaigns/"))return mock(path).then(json);
+ if(path.startsWith("/v1/proposals/mock-proposal-"))return mock(path,req.method).then(json);
  if(path.startsWith("/v1/"))return json([]);
  if(path.includes(".."))return new Response(null,{status:404});
  const file=Bun.file(resolve(root,"."+ (path==="/" ? "/index.html":path)));
@@ -79,8 +88,37 @@ try{
  await page.locator(".integration-detail-header").getByText("Conectado",{exact:true}).waitFor();
  if(await page.getByRole("button",{name:"Vincular WhatsApp",exact:true}).count())throw Error("Connect action visible while connected");
  if(await page.getByRole("button",{name:/Pausar/}).count())throw Error("Pause action visible");
+ largeDashboard=true;await page.reload();
+ await page.getByRole("button",{name:"Mostrar mais grupos"}).waitFor();
+ if(await page.locator(".mb-accordion-item").count()!==50)throw Error("Group initial page exceeds 50");
+ if(await page.locator(".mb-accordion-panel").count())throw Error("Group details mounted while collapsed");
+ await page.getByRole("button",{name:"Mostrar mais grupos"}).click();
+ if(await page.locator(".mb-accordion-item").count()!==100)throw Error("Group load more failed");
+ await page.getByRole("searchbox",{name:"Buscar grupos"}).fill("Grupo 124");
+ await page.getByText("Grupo 124",{exact:true}).waitFor();
+ if(await page.locator(".mb-accordion-item").count()!==1)throw Error("Group search failed");
+ await page.locator(".mb-accordion-item > button").click();
+ await page.getByRole("heading",{name:"Anúncios deste grupo"}).waitFor();
+ await page.locator(".mb-ad-accordion > button").first().click();
+ await page.getByText("Detalhes do anúncio",{exact:true}).first().waitFor();
+ await page.getByRole("tab",{name:"Anunciante"}).click();
+ await page.getByRole("button",{name:"Mostrar mais campanhas"}).waitFor();
+ if(await page.locator(".mb-ad-accordion").count()!==50)throw Error("Campaign initial page exceeds 50");
+ if(await page.locator(".mb-ad-panel").count())throw Error("Campaign details mounted while collapsed");
+ await page.getByRole("button",{name:"Mostrar mais campanhas"}).click();
+ if(await page.locator(".mb-ad-accordion").count()!==100)throw Error("Campaign load more failed");
+ await page.getByRole("searchbox",{name:"Buscar anúncios"}).fill("Campanha 124");
+ await page.getByText("Campanha 124",{exact:true}).waitFor();
+ if(await page.locator(".mb-ad-accordion").count()!==1)throw Error("Campaign search failed");
+ await page.locator(".mb-ad-accordion > button").click();
+ await page.getByText("Detalhes do anúncio",{exact:true}).waitFor();
+ ownerEnabled=true;await page.reload();
+ await page.getByRole("tab",{name:"Owner"}).click();
+ await page.getByText("Motor econômico",{exact:true}).waitFor();
+ await page.locator(".mb-ad-accordion > button").first().click();
+ await page.getByText("ID da campanha",{exact:true}).waitFor();
  await page.setViewportSize({width:390,height:844});
  if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2))throw Error("Horizontal overflow on mobile");
  if(errors.length)throw Error(errors.join("\n"));
- console.log("MarkBot: single screen, fixed dark theme, QR/code pairing, consent, session reload, disconnect confirmation and mobile viewport passed");
+ console.log("MarkBot: single screen, fixed dark theme, QR/code pairing, scoped consent, session reload, disconnect confirmation, 125 groups/campaigns pagination, search, lazy details, owner trace and mobile viewport passed");
 }finally{server.stop(true);await browser.close();}
