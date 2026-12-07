@@ -3,7 +3,7 @@ import {openDb,type Database} from '../packages/db';
 import {Market} from '../packages/campaigns/market';
 import {CommandBus} from '../packages/domain/command-bus';
 import {DomainError} from '../packages/domain';
-import {canViewRemote} from '../services/remote-view';
+import {canViewRemote,remoteProof} from '../services/remote-view';
 let db:Database,bus:CommandBus,a:string,b:string;
 beforeAll(async()=>{db=await openDb({dir:'memory://',url:''});bus=new CommandBus(db);const m=new Market(db);a=(await m.createUser('A','ADMIN')).id;b=(await m.createUser('B','ADMIN')).id;},30000);
 afterAll(async()=>{await db?.close()});
@@ -31,9 +31,13 @@ test('external uncertainty and rejected commands remain fail closed',async()=>{
 });
 test('remote preview requires configured private proxy identity and rejects cross-site access',()=>{
  const config={host:'test.example:8443',login:'owner@example.com',adminId:'test',proxySecret:'synthetic-proof-for-test-only-123456789'};
- const headers=new Headers({host:config.host,'x-markbot-local-proxy':'1','tailscale-user-login':config.login,'x-markbot-remote-proof':config.proxySecret});
+ const at=String(Date.now());
+ const headers=new Headers({host:config.host,'x-markbot-local-proxy':'1','tailscale-user-login':config.login,'x-markbot-remote-mfa-at':at,'x-markbot-remote-proof':remoteProof(config.proxySecret,config.host,config.login,config.adminId,at)});
  expect(canViewRemote(headers,config)).toBe(true);
  headers.set('tailscale-user-login','other@example.com');expect(canViewRemote(headers,config)).toBe(false);
  headers.set('tailscale-user-login',config.login);headers.set('sec-fetch-site','cross-site');expect(canViewRemote(headers,config)).toBe(false);
  headers.delete('sec-fetch-site');headers.delete('x-markbot-local-proxy');expect(canViewRemote(headers,config)).toBe(false);
+ headers.set('x-markbot-local-proxy','1');expect(canViewRemote(headers,config,Number(at)+301000)).toBe(false);
+ expect(canViewRemote(headers,{...config,adminId:'different'})).toBe(false);
+ headers.set('x-markbot-remote-mfa-at',String(Number(at)+1000));expect(canViewRemote(headers,config)).toBe(false);
 });

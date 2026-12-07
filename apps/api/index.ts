@@ -26,7 +26,8 @@ const text = z.string().min(1).max(500);
 import {InventoryMemo} from "../../packages/pricing/cache";
 import {adminDashboardPage,advertiserDashboardPage} from "../../services/dashboard-page";
 import {RequestSecurity,readBoundedBody,checkJsonShape,secureEqual} from "../../services/request-security";
-export function buildApp(m: Market, connector = new ConnectionService(undefined,undefined,undefined,new DestinationStore(m.db)), lease?: WorkerLease, selfChat = new SelfChat(m,connector), reads?:ReadSide,jobs?:Jobs,security=new RequestSecurity(process.env.MARKBOT_MODE!=="test")) {
+import {DistributedAdmission} from "../../services/distributed-admission";
+export function buildApp(m: Market, connector = new ConnectionService(undefined,undefined,undefined,new DestinationStore(m.db)), lease?: WorkerLease, selfChat = new SelfChat(m,connector), reads?:ReadSide,jobs?:Jobs,security=new RequestSecurity(process.env.MARKBOT_MODE!=="test"),distributed?:DistributedAdmission) {
   const query=<T>(f:(model:Market)=>Promise<T>)=>reads?reads.run(db=>f(new Market(db,m.now,m.connector,m.inventoryMemo))):f(m);
   const workload={queries:0,commands:0};
   const chat = new Chat(m);
@@ -55,10 +56,13 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
     if(!token){security.authFailure(source);throw new DomainError("UNAUTHORIZED",401);}
     const write=!["GET","HEAD"].includes(request.method),path=new URL(request.url).pathname;
     const charged=security.beforeAuth(source,token,write,path);
+    if(!charged)await distributed?.take("unknown-auth",300,600);
+    else await distributed?.account(charged,write,path);
     let actor:Actor;
     try{actor=await m.actor(token,!bearer);}catch(e){if(e instanceof DomainError&&e.status===401)security.authFailure(source,token);throw e;}
     security.authSuccess(token,actor.id);
     if(charged!==actor.id)security.account(actor.id,write,path);
+    if(charged!==actor.id)await distributed?.account(actor.id,write,path);
     requestActors.set(request,actor);
     return actor;
   };
@@ -67,7 +71,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
     const config={host:process.env.MARKBOT_REMOTE_HOST,login:process.env.MARKBOT_REMOTE_VIEWER,adminId:process.env.MARKBOT_REMOTE_ADMIN_ID,proxySecret:process.env.MARKBOT_REMOTE_PROXY_SECRET};
     requireThat(request.method==='GET'&&canViewRemote(request.headers,config),'REMOTE_VIEW_FORBIDDEN',403);
     const actor=await one(m.db,"SELECT id,name,role FROM users WHERE id=$1 AND active=true AND role='ADMIN'",[config.adminId]);
-    requireThat(actor,'REMOTE_VIEW_UNAVAILABLE',403);security.account(actor.id,false,new URL(request.url).pathname);return actor as Actor;
+    requireThat(actor,'REMOTE_VIEW_UNAVAILABLE',403);security.account(actor.id,false,new URL(request.url).pathname);await distributed?.account(actor.id,false,new URL(request.url).pathname);return actor as Actor;
   };
   const overviewActor=(request:Request)=>process.env.MARKBOT_REMOTE_HOST&&request.headers.get('host')===process.env.MARKBOT_REMOTE_HOST?remoteActor(request):auth(request);
   // Authenticate before taking a read snapshot. Nested primary-pool acquisition
@@ -92,6 +96,12 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       const path=new URL(request.url).pathname;
       if(path.startsWith("/v1/")||path.startsWith("/webhooks/")||path.startsWith("/r/"))set.headers["cache-control"]="private, no-store";
       security.admit(request,peer(request));
+      if(path.startsWith("/v1/")||path.startsWith("/webhooks/")||path.startsWith("/r/")){
+        await distributed?.take("global",4000,5000);
+        if(path.startsWith("/v1/local/"))await distributed?.take("onboarding",2,20);
+        if(path.startsWith("/webhooks/"))await distributed?.take("webhooks",50,100);
+        if(path.startsWith("/r/"))await distributed?.take("redirects",100,200);
+      }
       if(path.startsWith("/v1/")){if(["GET","HEAD"].includes(request.method))workload.queries++;else workload.commands++;}
       // Authenticate mutations before the framework allocates/parses a body.
       if(path.startsWith("/v1/")&&!path.startsWith("/v1/local/")&&!["GET","HEAD","OPTIONS"].includes(request.method))await auth(request);
@@ -606,7 +616,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       );
       return Object.fromEntries(results);});
     })
-    .get("/v1/operator/infrastructure",async({request})=>{m.role(await auth(request),"OPERATOR");return {workload,security:security.metrics,primarySql:m.db.metrics??null,readSide:await reads?.status()??{configured:false},queues:await jobs?.status()??null,deadLetter:await jobs?.failed()??[],failures:await all(m.db,"SELECT id,queue,kind,attempts,error_class,created_at,retried_at FROM job_failures ORDER BY created_at DESC LIMIT 50")}})
+    .get("/v1/operator/infrastructure",async({request})=>{m.role(await auth(request),"OPERATOR");return {workload,security:{...security.metrics,distributed:distributed?.metrics??null},primarySql:m.db.metrics??null,readSide:await reads?.status()??{configured:false},queues:await jobs?.status()??null,deadLetter:await jobs?.failed()??[],failures:await all(m.db,"SELECT id,queue,kind,attempts,error_class,created_at,retried_at FROM job_failures ORDER BY created_at DESC LIMIT 50")}})
     .post("/v1/operator/jobs/retry",async({request,body})=>command(request,body,async a=>{m.role(a,"OPERATOR");requireThat(jobs,"QUEUES_DISABLED",503);const b=z.object({queue:z.enum(["market","whatsapp"]),jobId:z.string().min(1).max(200)}).parse(body);return jobs.retry(b.queue,b.jobId)}))
     .post("/v1/operator/destinations/:id/verify", async ({ request, params }) =>
       command(request,null,a=>m.verifyDestination(a,sid.parse(params.id))),
@@ -728,7 +738,9 @@ if (import.meta.main) {
   const selfChat = new SelfChat(m,connector);
   const reads=new ReadSide(db);
   const jobs=process.env.REDIS_URL?new Jobs(db,process.env.REDIS_URL):undefined;
-  const app = buildApp(m,connector,lease,selfChat,reads,jobs);
+  const distributed=process.env.REDIS_URL?new DistributedAdmission(process.env.REDIS_URL):undefined;
+  if(distributed)await distributed.connect();
+  const app = buildApp(m,connector,lease,selfChat,reads,jobs,new RequestSecurity(process.env.MARKBOT_MODE!=="test"),distributed);
   app.listen({
     hostname: process.env.HOST ?? "127.0.0.1",
     port: Number(process.env.PORT ?? 3000),
@@ -769,6 +781,7 @@ if (import.meta.main) {
     await app.stop();
     await connector.close();
     memo.close();
+    distributed?.close();
     lease?.close();
     await db.close();
     process.exit(0);

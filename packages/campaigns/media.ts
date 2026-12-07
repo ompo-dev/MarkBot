@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { requireThat } from "../domain";
 import { one } from "../db";
 import type { Market, Actor } from "./market";
+import {screenMedia} from "../../services/media-screening";
 const root = () => join(process.env.MEDIA_DIR ?? ".data/media");
 export async function upload(m: Market, a: Actor, file: File) {
   m.role(a, "ADVERTISER");
@@ -21,6 +22,7 @@ export async function upload(m: Market, a: Actor, file: File) {
     mime = "image/png";
   else if (b.subarray(4, 8).toString() === "ftyp") mime = "video/mp4";
   requireThat(mime && mime === file.type, "MEDIA_TYPE", 400);
+  if(process.env.MARKBOT_MEDIA_STRICT==="true")screenMedia(b,mime);
   const ref = createHash("sha256").update(b).digest("hex"),
     kind = mime.startsWith("image") ? "IMAGE" : "VIDEO";
   // Serialize storage reservations with the DB fence: quotas cannot be

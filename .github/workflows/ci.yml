@@ -1,12 +1,19 @@
 name: MarkBot CI
 on: [push, pull_request]
+permissions:
+  contents: read
 jobs:
   validate:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
+      - run: bun audit --audit-level=high
+      - run: bun scripts/secret-policy.ts --history
       - run: bun run typecheck
       - run: bun test
+      - run: bun run build:web
 

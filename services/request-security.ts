@@ -12,7 +12,7 @@ export class RequestSecurity {
  private verified=new Map<string,{expires:number;actorId:string}>();
  private cooldown=new Map<string,number>();
  private lastSweep=0;
- readonly metrics={rateLimited:0,rejectedAuth:0,bodyRejected:0,crossOrigin:0};
+ readonly metrics={rateLimited:0,rejectedAuth:0,bodyRejected:0,crossOrigin:0,cooldownActivated:0};
  constructor(public enabled=true,private now=()=>Date.now()){}
  private take(key:string,rate:number,burst:number){
   if(!this.enabled)return true;
@@ -63,7 +63,11 @@ export class RequestSecurity {
  }
  authFailure(peer:string,token?:string){
   this.metrics.rejectedAuth++;if(token)this.verified.delete(credentialFingerprint(token));
-  if(!this.take("failed:"+peer,2,12)){if(this.cooldown.size<20000||this.cooldown.has(peer))this.cooldown.set(peer,this.now()+5000);this.limited();}
+  // Missing credentials are rejected without querying PostgreSQL. Do not
+  // let those cheap requests lock out newly authenticated users behind
+  // the same reverse proxy. Only actual failed credential verification
+  // activates the peer cooldown.
+  if(!this.take("failed:"+peer,2,12)){if(token&&(this.cooldown.size<20000||this.cooldown.has(peer))){this.cooldown.set(peer,this.now()+5000);this.metrics.cooldownActivated++;}this.limited();}
  }
  account(actorId:string,write:boolean,path:string){
   if(!this.take("account:"+actorId+":"+write,write?20:60,write?40:120))this.limited();

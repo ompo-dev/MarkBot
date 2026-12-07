@@ -87,6 +87,13 @@ test("account-level budgets cannot be bypassed by switching routes or forwarding
  clock+=2000;
  expect((await app.handle(request("/v1/me",a.token))).status).toBe(200);
 });
+test("missing credentials do not lock out a legitimate new session on the same proxy",async()=>{
+ const guard=new RequestSecurity(true,()=>1000000),app=buildApp(m,undefined,undefined,undefined,undefined,undefined,guard);
+ for(let i=0;i<30;i++){const r=await app.handle(request("/v1/me"));expect([401,429]).toContain(r.status);}
+ const fresh=await m.createUser("Fresh security fixture","ADVERTISER");
+ expect((await app.handle(request("/v1/me",fresh.token))).status).toBe(200);
+ expect(guard.metrics.cooldownActivated).toBe(0);
+});
 test("deep JSON, excessive collections, prototype keys and compressed input are rejected",async()=>{
  const app=buildApp(m);
  const send=(body:string,headers:Record<string,string>={})=>app.handle(request("/v1/chat",a.token,{method:"POST",body,headers:{"Content-Type":"application/json",...headers}}));
