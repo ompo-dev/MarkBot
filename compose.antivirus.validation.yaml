@@ -1,0 +1,25 @@
+services:
+  clamav:
+    image: clamav/clamav:1.5
+    mem_limit: 4g
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      CLAMAV_NO_FRESHCLAMD: "true"
+    networks: [isolated]
+    volumes:
+      - scanner-socket:/tmp
+  api:
+    environment:
+      MARKBOT_ANTIVIRUS_REQUIRED: "true"
+      MARKBOT_CLAMD_SOCKET: /run/markbot-scanner/clamd.sock
+      MARKBOT_MEDIA_STRICT: "true"
+    volumes:
+      - scanner-socket:/run/markbot-scanner:ro
+    depends_on:
+      clamav:
+        condition: service_healthy
+  runner:
+    volumes:
+      - scanner-socket:/run/markbot-scanner:ro
+volumes:
+  scanner-socket:

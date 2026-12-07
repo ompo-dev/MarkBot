@@ -22,13 +22,15 @@ services:
     image: postgres:17-alpine
     entrypoint: ["/bin/sh","/etc/markbot/replica.sh"]
     environment:
-      POSTGRES_PASSWORD: isolated-review-only
+      MARKBOT_REPLICATION_DB_PASSWORD: "3333333333333333333333333333333333333333333333333333333333333333"
     volumes:
       - pg-read-review:/var/lib/postgresql/data
       - ./infra/postgres/replica.sh:/etc/markbot/replica.sh:ro
     depends_on:
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL","psql -U markbot -d markbot_load -Atc 'SELECT pg_is_in_recovery()' | grep -qx t"]
       interval: 2s
@@ -57,6 +59,7 @@ services:
       DATABASE_URL: postgresql://markbot:isolated-review-only@postgres:5432/markbot_load
       MARKBOT_RUNTIME_DB_PASSWORD: "1111111111111111111111111111111111111111111111111111111111111111"
       MARKBOT_READ_DB_PASSWORD: "2222222222222222222222222222222222222222222222222222222222222222"
+      MARKBOT_REPLICATION_DB_PASSWORD: "3333333333333333333333333333333333333333333333333333333333333333"
     volumes:
       - ./packages:/app/packages:ro
       - ./scripts:/app/scripts:ro

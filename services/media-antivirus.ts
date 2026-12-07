@@ -13,7 +13,7 @@ export async function scanMedia(bytes:Buffer, socketPath=process.env.MARKBOT_CLA
  try{
   await new Promise<void>((resolve,reject)=>{
    const s=createConnection({path:socketPath});
-   let response="",finished=false;
+   let response="",finished=false,sentComplete=false;
    const timer=setTimeout(()=>finish(new DomainError("MEDIA_SCANNER_UNAVAILABLE",503)),10000);
    function finish(error?:Error){if(finished)return;finished=true;clearTimeout(timer);s.destroy();error?reject(error):resolve();}
    s.on("error",()=>finish(new DomainError("MEDIA_SCANNER_UNAVAILABLE",503)));
@@ -23,7 +23,7 @@ export async function scanMedia(bytes:Buffer, socketPath=process.env.MARKBOT_CLA
     if(response.length>1024)return finish(new DomainError("MEDIA_SCANNER_UNAVAILABLE",503));
     if(response.includes("\0")){
      const answer=response.split("\0")[0];
-     if(answer==="stream: OK")finish();
+     if(answer==="stream: OK"&&sentComplete)finish();
      else if(answer.endsWith(" FOUND"))finish(new DomainError("MEDIA_SCAN_REJECTED",400));
      else finish(new DomainError("MEDIA_SCANNER_UNAVAILABLE",503));
     }
@@ -36,7 +36,7 @@ export async function scanMedia(bytes:Buffer, socketPath=process.env.MARKBOT_CLA
       const part=bytes.subarray(i,i+chunkSize),header=Buffer.alloc(4);header.writeUInt32BE(part.length);
       await new Promise<void>((ok,fail)=>s.write(Buffer.concat([header,part]),e=>e?fail(e):ok()));
      }
-     if(!finished)s.write(Buffer.alloc(4));
+     if(!finished){sentComplete=true;s.write(Buffer.alloc(4));}
     }catch{finish(new DomainError("MEDIA_SCANNER_UNAVAILABLE",503));}
    });
   });

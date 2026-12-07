@@ -1,0 +1,25 @@
+# Optional production overlay; no host socket or TCP port exposed.
+services:
+  clamav:
+    image: clamav/clamav:1.5
+    mem_limit: 4g
+    security_opt: ["no-new-privileges:true"]
+    networks: [scanner-update]
+    volumes:
+      - scanner-socket:/tmp
+      - scanner-signatures:/var/lib/clamav
+    restart: unless-stopped
+  api:
+    environment:
+      MARKBOT_ANTIVIRUS_REQUIRED: "true"
+      MARKBOT_CLAMD_SOCKET: /run/markbot-scanner/clamd.sock
+    volumes:
+      - scanner-socket:/run/markbot-scanner:ro
+    depends_on:
+      clamav:
+        condition: service_healthy
+networks:
+  scanner-update: {}
+volumes:
+  scanner-socket:
+  scanner-signatures:

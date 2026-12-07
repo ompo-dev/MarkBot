@@ -55,7 +55,9 @@ try{
     const replicated=await read.run(q=>one(q,"SELECT count(*)::int AS n FROM campaigns WHERE advertiser_id=$1",[user.id]));
     assert.equal(replicated.n,60);
     await assert.rejects(read.run(q=>q.query("DELETE FROM campaigns WHERE false")),/READ_MODEL_WRITE_FORBIDDEN/);
-    const result={campaigns:reports.length,reportQueries:statements,fallbackRequests:rs.length,fallbackMs:Math.round(performance.now()-started),replicaReads:read.metrics.replicaReads,replicated:replicated.n,invalidHttpStatusPassed:true,summaryPageSize:page.campaigns.length,lazyDetailPassed:true};
+    const replicaIdentity=await one(db,"SELECT usename,state FROM pg_stat_replication WHERE application_name='markbot-read'");
+    assert.equal(replicaIdentity?.usename,"markbot_replication");assert.equal(replicaIdentity?.state,"streaming");
+    const result={campaigns:reports.length,reportQueries:statements,fallbackRequests:rs.length,fallbackMs:Math.round(performance.now()-started),replicaReads:read.metrics.replicaReads,replicated:replicated.n,invalidHttpStatusPassed:true,summaryPageSize:page.campaigns.length,lazyDetailPassed:true,replicaIdentity:replicaIdentity.usename};
     await writeFile("/results/stack-review.json",JSON.stringify(result,null,2));console.log(JSON.stringify(result));
    }finally{await read.close()}
   }finally{await fallback.close()}

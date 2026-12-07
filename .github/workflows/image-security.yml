@@ -18,6 +18,8 @@ jobs:
             build: docker pull postgres:17-alpine
           - image: redis:8-alpine
             build: docker pull redis:8-alpine
+          - image: clamav/clamav:1.5
+            build: docker pull clamav/clamav:1.5
     steps:
       - uses: actions/checkout@v4
         with:
