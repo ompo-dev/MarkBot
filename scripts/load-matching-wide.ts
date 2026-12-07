@@ -6,8 +6,9 @@ import {hours,id,geoMatches} from "../packages/domain";
 import {selectInventory} from "../packages/pricing/inventory";
 import {observedDemand} from "../packages/pricing/demand";
 import {pricingFactors,quoteV2} from "../packages/pricing";
+import {InventoryMemo} from "../packages/pricing/cache";
 if(process.env.MARKBOT_LOAD_ISOLATED!=="yes"||!process.env.DATABASE_URL?.endsWith("/markbot_load")||process.env.MARKBOT_CONNECTOR_LAB!=="false"||process.env.MARKBOT_AI_AVAILABLE!=="false")throw Error("ISOLATION_REQUIRED");
-const db=await openDb(),now=Date.now(),m=new Market(db,()=>now);
+const db=await openDb(),now=Date.now(),memo=new InventoryMemo(process.env.REDIS_URL),m=new Market(db,()=>now,undefined,memo);
 const geo={city:"Wide "+id()},at=new Date(now+hours(48)).toISOString();
 const N=1000;
 const rules={categories:["FOOD"],days:[0,1,2,3,4,5,6],startHour:0,endHour:24,weeklyLimit:7,dailyLimit:3,gapHours:4,minPayoutCents:0};
@@ -45,6 +46,20 @@ try{
  const rev=await m.addCreative(adv,campaign.id,{text:"Wide benchmark",media:[],presentation:"TEXT"});await m.approveCreative(adv,campaign.id,rev.id,rev.hash);
  before=db.metrics!.reads;t=performance.now();const matched=await m.match(adv,campaign.id);
  assert.equal(matched.offers,expected.selected.length);assert.equal(matched.estimatedCents,expected.cost);assert.equal(matched.potentialAudience,expected.coverage);
- const result={destinations:N,reference,samples,match:{ms:performance.now()-t,reads:db.metrics!.reads-before,...matched},passed:true};
+ const match={ms:performance.now()-t,reads:db.metrics!.reads-before,...matched};
+ assert.ok(memo.metrics.hits>=6);
+ const secondMemo=new InventoryMemo(process.env.REDIS_URL),secondMarket=new Market(db,()=>now,undefined,secondMemo);
+ try{
+  // The write is asynchronous; allow the second client to establish its connection.
+  await Bun.sleep(150);
+  const shared=await secondMarket.estimateInventory(input);
+  assert.equal(shared.cost,expected.cost);assert.equal(secondMemo.metrics.redisHits,1);
+  const chosen=expected.selected[0].d.id;
+  await m.pauseDestination(admin,chosen);
+  const after=await secondMarket.estimateInventory(input);
+  assert.equal(secondMemo.metrics.misses,1);
+  assert.ok(after.count>0);
+ }finally{secondMemo.close();}
+ const result={destinations:N,reference,samples,match,cache:memo.metrics,redisCrossProcessHit:true,changedInventoryCacheMiss:true,passed:true};
  await writeFile("/results/matching-wide.json",JSON.stringify(result,null,2));console.log(JSON.stringify(result));
-}finally{await db.close()}
+}finally{memo.close();await db.close()}

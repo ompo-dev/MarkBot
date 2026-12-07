@@ -1,16 +1,18 @@
 import {chromium} from "playwright-core";
 import {existsSync} from "node:fs";
 import {resolve} from "node:path";
+import {writeFile,mkdir} from "node:fs/promises";
 import {createMockDashboard} from "../apps/web/dashboard-mock";
+import {adminDashboardPage,advertiserDashboardPage} from "../services/dashboard-page";
 const edge=process.env.CHROMIUM_PATH??"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
 const browser=await chromium.launch({executablePath:existsSync(edge)?edge:undefined,headless:true,args:["--no-first-run"]});
 const errors:string[]=[];
 let status="IDLE",method="",disconnects=0,consents=0;
 const connectionId="00000000-0000-4000-8000-000000000001";
 const mock=createMockDashboard();
-let largeDashboard=false,ownerEnabled=false;
+let largeDashboard=false,ownerEnabled=false,dashboardCount=125;
 const root=resolve("apps/web/dist"),server=Bun.serve({hostname:"127.0.0.1",port:0,fetch(req){
- const path=new URL(req.url).pathname;
+ const url=new URL(req.url),path=url.pathname;
  const json=(v:unknown)=>Response.json(v);
  if(path==="/v1/local/session")return json({ok:true});
  if(path==="/v1/local/qr"||path==="/v1/connector/whatsapp"){const state={id:status==="IDLE"?null:connectionId,status,enabled:true,qrAvailable:status==="WAITING"&&method==="qr",code:status==="WAITING"&&method==="code"?"ABCD1234":null};return json({...state,connections:status==="IDLE"?[]:[state]});}
@@ -25,8 +27,13 @@ const root=resolve("apps/web/dist"),server=Bun.serve({hostname:"127.0.0.1",port:
  if(path==="/v1/connector/whatsapp/self/metrics")return json({accepted:0,serverAck:0,deviceDelivered:0,readReported:0,uncertain:0});
  if(path==="/v1/connector/whatsapp/groups")return json([{key:"demo",name:"Grupo teste",kind:"GROUP",members:20,selected:false}]);
  if(path==="/v1/admin/earnings")return json({earnedCents:0,availableCents:0});
- if(path==="/v1/admin/overview")return mock("/v1/admin/overview?connectionId=mock-account-1").then(v=>json(largeDashboard?{...v,groups:Array.from({length:125},(_,i)=>({...v.groups[i%v.groups.length],id:"test-group-"+i,name:"Grupo "+String(i).padStart(3,"0")}))}:v));
- if(path==="/v1/advertiser/overview")return mock(path).then(v=>json(largeDashboard?{...v,campaigns:Array.from({length:125},(_,i)=>({...v.campaigns[i%v.campaigns.length],id:"test-campaign-"+i,title:"Campanha "+String(i).padStart(3,"0")})),summary:{...v.summary,totalCampaigns:125}}:v));
+ if(path==="/v1/admin/overview")return mock("/v1/admin/overview?connectionId=mock-account-1").then(v=>{const data=largeDashboard?{...v,groups:Array.from({length:dashboardCount},(_,i)=>({...v.groups[i%v.groups.length],id:"test-group-"+i,destinationId:"test-group-"+i,name:"Grupo "+String(i).padStart(3,"0")}))}:{...v,groups:v.groups.map((g:any)=>({...g,destinationId:g.id}))};return json(url.searchParams.get("view")==="summary"?adminDashboardPage(data,url.searchParams):data)});
+ if(path==="/v1/advertiser/overview")return mock(path).then(v=>{const data=largeDashboard?{...v,campaigns:Array.from({length:dashboardCount},(_,i)=>({...v.campaigns[i%v.campaigns.length],id:"test-campaign-"+i,title:"Campanha "+String(i).padStart(3,"0")})),summary:{...v.summary,totalCampaigns:dashboardCount}}:v;const cid=url.searchParams.get("campaignId");return json(cid?{...data,campaigns:data.campaigns.filter((c:any)=>c.id===cid)}:url.searchParams.get("view")==="summary"?advertiserDashboardPage(data,url.searchParams):data)});
+ if(path.startsWith("/v1/admin/destinations/")&&path.endsWith("/dashboard")){
+  const key=path.split("/")[4],i=Number(key.replace("test-group-",""));
+  if(key.startsWith("test-group-"))return mock("/v1/admin/overview?connectionId=mock-account-1").then(v=>{const g=v.groups[i%v.groups.length];return json({pendingProposals:g.pendingProposals,pastProposals:g.pastProposals})});
+  return mock(path).then(json);
+ }
  if(path==="/v1/dashboard/capabilities")return json({owner:ownerEnabled});
  if(path==="/v1/owner/overview"||path.startsWith("/v1/owner/campaigns/"))return mock(path).then(json);
  if(path.startsWith("/v1/proposals/mock-proposal-"))return mock(path,req.method).then(json);
@@ -93,6 +100,7 @@ try{
  if(await page.locator(".mb-accordion-item").count()!==50)throw Error("Group initial page exceeds 50");
  if(await page.locator(".mb-accordion-panel").count())throw Error("Group details mounted while collapsed");
  await page.getByRole("button",{name:"Mostrar mais grupos"}).click();
+ await page.waitForFunction(()=>document.querySelectorAll(".mb-accordion-item").length===100);
  if(await page.locator(".mb-accordion-item").count()!==100)throw Error("Group load more failed");
  await page.getByRole("searchbox",{name:"Buscar grupos"}).fill("Grupo 124");
  await page.getByText("Grupo 124",{exact:true}).waitFor();
@@ -106,6 +114,7 @@ try{
  if(await page.locator(".mb-ad-accordion").count()!==50)throw Error("Campaign initial page exceeds 50");
  if(await page.locator(".mb-ad-panel").count())throw Error("Campaign details mounted while collapsed");
  await page.getByRole("button",{name:"Mostrar mais campanhas"}).click();
+ await page.waitForFunction(()=>document.querySelectorAll(".mb-ad-accordion").length===100);
  if(await page.locator(".mb-ad-accordion").count()!==100)throw Error("Campaign load more failed");
  await page.getByRole("searchbox",{name:"Buscar anúncios"}).fill("Campanha 124");
  await page.getByText("Campanha 124",{exact:true}).waitFor();
@@ -117,6 +126,28 @@ try{
  await page.getByText("Motor econômico",{exact:true}).waitFor();
  await page.locator(".mb-ad-accordion > button").first().click();
  await page.getByText("ID da campanha",{exact:true}).waitFor();
+ if(process.env.MARKBOT_WEB_PROFILE==="yes"){
+  dashboardCount=5000;ownerEnabled=false;
+  const cdp=await page.context().newCDPSession(page);await cdp.send("Performance.enable");
+  const samples=[];
+  for(const kind of ["admin","advertiser"]){
+   const started=performance.now();await page.reload();
+   if(kind==="advertiser")await page.getByRole("tab",{name:"Anunciante"}).click();
+   const more=page.getByRole("button",{name:kind==="admin"?"Mostrar mais grupos":"Mostrar mais campanhas"});
+   await more.waitFor({timeout:30000});
+   const readyMs=performance.now()-started,selector=kind==="admin"?".mb-accordion-item":".mb-ad-accordion";
+   if(await page.locator(selector).count()!==50)throw Error("PROFILE_RENDER_BUDGET");
+   const metrics=(await cdp.send("Performance.getMetrics")).metrics;
+   const resources=await page.evaluate(()=>performance.getEntriesByType("resource").map(e=>{const r=e as PerformanceResourceTiming;return {name:new URL(r.name).pathname,bytes:r.transferSize,duration:r.duration,decoded:r.decodedBodySize}}));
+   const initialNodes=await page.locator("*").count();
+   const t=performance.now();await page.getByRole("searchbox",{name:kind==="admin"?"Buscar grupos":"Buscar anúncios"}).fill(kind==="admin"?"Grupo 4999":"Campanha 4999");
+   await page.getByText(kind==="admin"?"Grupo 4999":"Campanha 4999",{exact:true}).waitFor();
+   if(await page.locator(selector).count()!==1)throw Error("PROFILE_SEARCH");
+   samples.push({kind,records:dashboardCount,initialRendered:50,readyMs,searchMs:performance.now()-t,initialNodes,jsHeapBytes:metrics.find(m=>m.name==="JSHeapUsedSize")?.value,resources});
+  }
+  await cdp.detach();await mkdir(".data/load-results",{recursive:true});
+  await writeFile(".data/load-results/frontend-profile.json",JSON.stringify(samples,null,2));console.log("PROFILE "+JSON.stringify(samples.map(({resources,...s})=>({...s,apiBytes:resources.filter(r=>r.name.startsWith("/v1/")).reduce((n,r)=>n+r.bytes,0)}))));
+ }
  await page.setViewportSize({width:390,height:844});
  if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2))throw Error("Horizontal overflow on mobile");
  if(errors.length)throw Error(errors.join("\n"));

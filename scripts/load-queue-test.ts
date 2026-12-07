@@ -31,7 +31,13 @@ try{
  await jobs.retry("market",failed.jobId!);
  await waitFor(async()=>await pending()===0);
  if(Number(attempts)!==5||Number((await one(db,"SELECT count(*)::int AS n FROM job_failures WHERE retried_at IS NOT NULL")).n)!==1)throw Error("MANUAL_RETRY_INVALID");
- const result={first,second:{signals:20,attemptsBeforeRetry:4,totalHandlerAttempts:attempts,failedJobPreserved:true,manualRetrySucceeded:true,pending:await pending(),status:await jobs.status()}};
+ let flushes=0;
+ await jobs.start("whatsapp",async()=>{flushes++},false);
+ await db.query("INSERT INTO job_outbox(id,queue,kind) SELECT x,'whatsapp','flush' FROM unnest($1::text[]) AS x",[Array.from({length:25},()=>randomUUID())]);
+ await Promise.all([jobs.relay(),jobs.relay()]);
+ await waitFor(async()=>await pending()===0);
+ if(flushes!==5)throw Error("WHATSAPP_BATCH_DUPLICATION");
+ const result={first,second:{signals:20,attemptsBeforeRetry:4,totalHandlerAttempts:attempts,failedJobPreserved:true,manualRetrySucceeded:true,pending:await pending(),status:await jobs.status()},whatsapp:{signals:25,flushes}};
  await writeFile("/results/queue-final.json",JSON.stringify(result,null,2));console.log(JSON.stringify(result));
 }finally{
  await jobs.cleanTestQueues();

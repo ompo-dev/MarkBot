@@ -25,7 +25,10 @@ export async function openDb(
   const metrics={reads:0,writes:0,other:0,globalTx:0,scopedTx:0,poolWaitMs:0,lockWaitMs:0,poolWaitMaxMs:0,lockWaitMaxMs:0};
   const count=(sql:string)=>{const first=sql.trim().split(/\s+/,1)[0].toUpperCase();if(first==="SELECT")metrics.reads++;else if(["INSERT","UPDATE","DELETE","MERGE"].includes(first)||first==="WITH"&&/\b(INSERT|UPDATE|DELETE|MERGE)\b/i.test(sql))metrics.writes++;else metrics.other++;};
   if (url) {
-    const pool = new Pool({ connectionString: url });
+    const max=Number(process.env.MARKBOT_DB_POOL_MAX??10);
+    if(!Number.isInteger(max)||max<2||max>64)throw Error("INVALID_DB_POOL_MAX");
+    const pool = new Pool({ connectionString: url,max,connectionTimeoutMillis:15000 });
+    pool.on("error",e=>console.error("database pool idle error",e.name));
     const query: Query["query"] = async (sql, params = []) =>{count(sql);return pool.query(sql, params);};
     const transaction = async <T>(fn: (q: Query) => Promise<T>, scope?: string | string[]) => {
       const poolStarted=performance.now();
@@ -36,7 +39,9 @@ export async function openDb(
         await c.query("BEGIN");
         const lockStarted=performance.now();
         const lockScopes=async(scopes:string[])=>{
-          for(const key of [...new Set(scopes)].sort())await c.query("SELECT pg_advisory_xact_lock(619061,hashtext($1))",[key]);
+          const keys=[...new Set(scopes)].sort();
+          if(keys.length===1)await c.query("SELECT pg_advisory_xact_lock(619061,hashtext($1))",[keys[0]]);
+          else if(keys.length)await c.query("SELECT pg_advisory_xact_lock(619061,hashtext(k)) FROM unnest($1::text[]) WITH ORDINALITY AS x(k,n) ORDER BY n",[keys]);
         };
         // Cross-aggregate operations retain the exclusive fence; independent
         // operations share it and serialize only on their own aggregate.
@@ -84,7 +89,7 @@ export async function openDb(
   }
   const schema = (
     await Promise.all(
-      ["001_init.sql", "002_media.sql", "003_integrations.sql", "004_self_chat.sql", "005_connector.sql", "006_ai.sql", "007_jobs.sql", "008_commands.sql", "009_schedule.sql", "010_marketplace_economics.sql", "012_recurrence_demand.sql"].map((p) =>
+      ["001_init.sql", "002_media.sql", "003_integrations.sql", "004_self_chat.sql", "005_connector.sql", "006_ai.sql", "007_jobs.sql", "008_commands.sql", "009_schedule.sql", "010_marketplace_economics.sql", "012_recurrence_demand.sql", "013_read_models.sql"].map((p) =>
         readFile(new URL(p, import.meta.url), "utf8"),
       ),
     )

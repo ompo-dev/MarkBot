@@ -1,4 +1,5 @@
 // Demo-only fixtures and in-memory commands; never call the real API.
+import {adminDashboardPage,advertiserDashboardPage} from "../../services/dashboard-page";
 const day=(offset:number)=>{const d=new Date();d.setUTCDate(d.getUTCDate()+offset);return d.toISOString().slice(0,10)};
 const slot=(offset:number)=>day(offset)+'T15:00:00.000Z';
 const period=(offset:number)=>day(offset).split('-').reverse().join('/')+' a '+day(offset+3).split('-').reverse().join('/')+' · 12:00–18:00';
@@ -21,8 +22,17 @@ export function createMockDashboard(){
  return async(path:string,method='GET',body?:unknown):Promise<any>=>{
   const url=new URL(path,'https://demo.invalid');
   if(method==='GET'){
-   if(url.pathname==='/v1/admin/overview')return admin(url.searchParams.get('connectionId')??'');
-   if(url.pathname==='/v1/advertiser/overview')return advertiser();
+   if(url.pathname==='/v1/admin/overview'){
+    const data=admin(url.searchParams.get('connectionId')??'');
+    return url.searchParams.get('view')==='summary'?adminDashboardPage({...data,groups:data.groups.map(g=>({...g,destinationId:g.id}))},url.searchParams):data;
+   }
+   if(url.pathname==='/v1/advertiser/overview'){
+    const data=advertiser(),cid=url.searchParams.get('campaignId');
+    if(cid)return {...data,campaigns:data.campaigns.filter(c=>c.id===cid)};
+    return url.searchParams.get('view')==='summary'?advertiserDashboardPage(data,url.searchParams):data;
+   }
+   const group=/^\/v1\/admin\/destinations\/(mock-group-\d+)\/dashboard$/.exec(url.pathname);
+   if(group){const g=mockConnections.flatMap(c=>groups(c.id)).find(g=>g.id===group[1]);if(!g)throw Error('Grupo inexistente');return {pendingProposals:g.pendingProposals,pastProposals:g.pastProposals};}
    if(url.pathname==='/v1/owner/overview')return owner();
    const trace=/^\/v1\/owner\/campaigns\/mock-campaign-(\d+)\/trace$/.exec(url.pathname);
    if(trace){const index=Number(trace[1]),campaign=advertiser().campaigns[index];if(!campaign)throw Error('Campanha de demonstração inexistente');const rows=proposals.filter(p=>p.campaignIndex===index);const placements=rows.map(p=>({...p,destination_name:defs[p.groupIndex][0],destination_id:'mock-group-'+p.groupIndex,admin_id:'mock-admin-'+(p.groupIndex<5?1:2),revision_id:'mock-creative-'+index,rules_id:'mock-rules-'+p.groupIndex,members:defs[p.groupIndex][1],gross_cents:Math.round(p.admin_cents*1.25),platform_cents:Math.round(p.admin_cents*.25),costs_cents:150+Math.ceil(p.admin_cents*.075),pricing_version:2,pricing_snapshot:{premiumBps:1200},approval_deadline:new Date(Date.parse(p.slot_at)-21600000).toISOString()}));return {campaign,placements,events:rows.flatMap(p=>[{id:p.id+'-offer',proposal_id:p.id,next_status:'OFFERED',reason:'MATCHED',occurred_at:new Date(Date.parse(p.slot_at)-86400000).toISOString()},...(p.status==='OFFERED'?[]:[{id:p.id+'-state',proposal_id:p.id,next_status:p.status,reason:'STATE_TRANSITION',occurred_at:p.slot_at}])]),messages:rows.map(p=>({id:p.id+'-message',proposal_id:p.id,kind:'APPROVAL',revoke_state:p.status==='REJECTED'?'SUBMITTED':'PENDING'})),deliveries:rows.filter(p=>['BOOKED','PUBLISHED','SETTLED'].includes(p.status)).map(p=>({id:p.id+'-delivery',proposal_id:p.id,status:p.status})),ledger:[],windows:[{starts_at:campaign.scheduled_at}],sandbox:true};}

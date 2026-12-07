@@ -33,6 +33,7 @@ for(const file of files){
    "error_types":[Object.keys(data.errors??{}).length,0],
   };
   for(const k of ["invalid_money","unbalanced_ledger","duplicate_reservations","real_publications","queued_outbox","stuck_wait_admin","failed_jobs"])checks[k]=[r.checks[k],0];
+  if("projection_mismatch" in r.checks)checks.projection_mismatch=[r.checks.projection_mismatch,0];
   const invalid=Object.entries(checks).filter(([,v])=>v[0]!==v[1]);
   failures+=invalid.length;
   console.log(JSON.stringify({file,users:r.users,assertions:Object.keys(checks).length,passed:invalid.length===0,invalid}));

@@ -24,8 +24,10 @@ import {campaignPublic,reportPublic,quotePublic,distributionPublic} from "../../
 import {clickRedirect,recordConversion} from "../../services/campaign-metrics";
 const sid = z.string().uuid();
 const text = z.string().min(1).max(500);
+import {InventoryMemo} from "../../packages/pricing/cache";
+import {adminDashboardPage,advertiserDashboardPage} from "../../services/dashboard-page";
 export function buildApp(m: Market, connector = new ConnectionService(undefined,undefined,undefined,new DestinationStore(m.db)), lease?: WorkerLease, selfChat = new SelfChat(m,connector), reads?:ReadSide,jobs?:Jobs) {
-  const query=<T>(f:(model:Market)=>Promise<T>)=>reads?reads.run(db=>f(new Market(db,m.now,m.connector))):f(m);
+  const query=<T>(f:(model:Market)=>Promise<T>)=>reads?reads.run(db=>f(new Market(db,m.now,m.connector,m.inventoryMemo))):f(m);
   const workload={queries:0,commands:0};
   const chat = new Chat(m);
   const abacate = new AbacateSandbox(m);
@@ -411,10 +413,11 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       const a = await overviewActor(request);
       m.role(a, "ADMIN");
       const cid = typeof q.connectionId === "string" && q.connectionId ? q.connectionId : undefined;
+      const compact=q.view==="summary";
       const [earnings, destinations, proposals, connections] = await Promise.all([
         m.earnings(a),
         m.listDestinations(a),
-        m.proposals(a),
+        compact?m.proposalSummaryRows(a):m.proposals(a),
         connector.list(a),
       ]);
       const idHash = cid ? connector.identityHash(a, cid) : null;
@@ -488,26 +491,36 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       const pendingCents = groups.reduce((n,g)=>n+g.pendingCents,0);
       const ids=groups.map(g=>g.destinationId).filter(Boolean);
       const earningsSeries=ids.length?await all(m.db,"SELECT to_char(l.created_at AT TIME ZONE 'America/Sao_Paulo','YYYY-MM-DD') AS day,(-SUM(l.amount_cents))::bigint AS cents FROM ledger l JOIN proposals p ON p.id=l.proposal_id WHERE l.account=$1 AND p.destination_id=ANY($2::text[]) AND l.created_at>=now()-interval '30 days' GROUP BY 1 ORDER BY 1",['ADMIN:'+a.id,ids]):[];
-      return {
+      const overview={
         earnings: { ...earnings, pendingCents },
         earningsSeries:completeLedgerDays(earningsSeries.map(r=>({day:r.day,cents:Number(r.cents)}))),
         connections:connections.map(c=>({id:c.id,status:c.status,accountName:c.accountName,maskedNumber:c.maskedNumber,saved:c.saved})),
         groupReadError,
         groups,
       };
+      return compact?adminDashboardPage(overview,q):overview;
     })
-    .get("/v1/advertiser/overview", async ({ request }) => {
+    .get("/v1/admin/destinations/:id/dashboard",async({request,params})=>{
+      const a=await overviewActor(request),did=sid.parse(params.id);
+      return query(async model=>{await model.destination(model.db,a,did);const rows=await model.proposals(a,did);return {pendingProposals:rows.filter(p=>p.status==="OFFERED"),pastProposals:rows.filter(p=>p.status!=="OFFERED")};});
+    })
+    .get("/v1/advertiser/overview", async ({ request,query:q }) => {
       const a = await overviewActor(request);
       let advId = a.id;
       if (a.role === "ADMIN") {
         const prof = await one(m.db, "SELECT advertiser_id FROM ai_advertiser_profiles WHERE admin_id=$1", [a.id]);
-        if (!prof) return { campaigns: [], summary: { totalCampaigns: 0, totalGroups: 0, publishedGroups: 0, potentialReach: 0, totalBudgetCents: 0 } };
+        if (!prof) {const empty={ campaigns: [], summary: { totalCampaigns: 0, totalGroups: 0, publishedGroups: 0, potentialReach: 0, totalBudgetCents: 0 } };return q.view==="summary"?advertiserDashboardPage(empty,q):empty;}
         advId = prof.advertiser_id;
       } else {
         m.role(a, "ADVERTISER");
       }
       const advActor: Actor = { id: advId, role: "ADVERTISER", name: a.name };
-      const reports=await query(model=>model.reports(advActor));
+      if(q.view==="summary"){
+        const campaigns=await query(model=>model.campaignOverviewRows(advActor));
+        const summary={totalCampaigns:campaigns.length,totalGroups:campaigns.reduce((n,c)=>n+c.groupsTotal,0),publishedGroups:campaigns.reduce((n,c)=>n+c.groupsPublished,0),potentialReach:campaigns.reduce((n,c)=>n+c.potentialReach,0),totalBudgetCents:campaigns.reduce((n,c)=>n+c.budget_cents,0)};
+        return advertiserDashboardPage({campaigns,summary},q);
+      }
+      const reports=await query(async model=>q.campaignId?[await model.report(advActor,sid.parse(q.campaignId))]:model.reports(advActor));
       const out = reports.map(rep => {
           const c=rep.campaign;
           return {
@@ -685,7 +698,8 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
 }
 if (import.meta.main) {
   const db = await openDb();
-  const m = new Market(db);
+  const memo=new InventoryMemo(process.env.REDIS_URL);
+  const m = new Market(db,undefined,undefined,memo);
   const connector = new ConnectionService(undefined,undefined,undefined,new DestinationStore(db));
   const lease = process.env.REDIS_URL ? new WorkerLease(process.env.REDIS_URL) : undefined;
   if (lease) requireThat(await lease.ping() === "PONG", "REDIS_UNAVAILABLE");
@@ -732,6 +746,7 @@ if (import.meta.main) {
     await reads.close();
     await app.stop();
     await connector.close();
+    memo.close();
     lease?.close();
     await db.close();
     process.exit(0);

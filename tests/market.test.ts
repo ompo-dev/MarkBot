@@ -659,6 +659,30 @@ test("advertiser privacy and creative media authorization", async () => {
     expect((await get(proposalPath,f.adv)).status).toBe(403);
   }finally{if(previous===undefined)delete process.env.MEDIA_DIR;else process.env.MEDIA_DIR=previous;await rm(dir,{recursive:true,force:true});}
 });
+test("dashboard summary pagination preserves totals, privacy and authorized lazy details",async()=>{
+ const f=await setup(),other=await setup();
+ await m.match(f.adv,f.c.id);
+ const app=buildApp(m);
+ const get=(path:string,actor:{token:string})=>app.handle(new Request("http://localhost"+path,{headers:{Authorization:"Bearer "+actor.token}}));
+ const adv=await get("/v1/advertiser/overview?view=summary&limit=1&search=Pizza",f.adv);expect(adv.status).toBe(200);
+ const summary=await adv.json() as any;
+ const full=await (await get("/v1/advertiser/overview",f.adv)).json() as any;
+ expect(summary.summary).toEqual(full.summary);
+ expect(summary.page.total).toBe(1);expect(summary.campaigns[0].id).toBe(f.c.id);
+ expect(summary.campaigns[0].groupsTotal).toBe(full.campaigns[0].groupsTotal);
+ expect(summary.campaigns[0].preview).toBeUndefined();expect(JSON.stringify(summary)).not.toContain(f.d.id);
+ const detail=await get("/v1/advertiser/overview?campaignId="+f.c.id,f.adv);
+ expect((await detail.json() as any).campaigns[0].preview.text).toBe("Pizza de teste");
+ expect((await get("/v1/advertiser/overview?campaignId="+f.c.id,other.adv)).status).toBe(404);
+ const admin=await get("/v1/admin/overview?view=summary&limit=1&filter=pending",f.admin);expect(admin.status).toBe(200);
+ const groups=await admin.json() as any;
+ expect(groups.page.total).toBe(1);expect(groups.groups[0].id).toBe(f.d.id);
+ expect(groups.groups[0].pendingCount).toBe(1);expect(groups.groups[0].pendingProposals).toEqual([]);
+ expect(groups.summary.pending).toBe(1);
+ const group=await get("/v1/admin/destinations/"+f.d.id+"/dashboard",f.admin);expect(group.status).toBe(200);
+ expect((await group.json() as any).pendingProposals[0].preview.text).toBe("Pizza de teste");
+ expect((await get("/v1/admin/destinations/"+f.d.id+"/dashboard",other.admin)).status).toBe(404);
+});
 test("self-chat opt-in, proposal delivery, identity binding and approval replay",async()=>{
  const f=await setup();const messages:string[]=[];let identity="identity-A";
  const fake={selfIdentity:()=>identity,connectedAdmins:()=>[f.admin],sendSelf:async(_a:unknown,_i:unknown,text:string)=>{messages.push(text);return id()}} as unknown as ConnectionService;

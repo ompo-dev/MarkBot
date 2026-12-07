@@ -33,6 +33,8 @@ services:
       MEDIA_DIR: /tmp/load-media
       CONNECTOR_DIR: /tmp/load-connector
       MARKBOT_LOAD_ISOLATED: "yes"
+      MARKBOT_DB_POOL_MAX: "${MARKBOT_DB_POOL_MAX:-10}"
+      MARKBOT_WORKER_CONCURRENCY: "${MARKBOT_WORKER_CONCURRENCY:-4}"
     volumes:
       - ./scripts/load-server.ts:/app/scripts/load-server.ts:ro
       - ./packages:/app/packages:ro
@@ -62,6 +64,7 @@ services:
       - ./scripts/load-queue-test.ts:/app/scripts/load-queue-test.ts:ro
       - ./scripts/load-contention.ts:/app/scripts/load-contention.ts:ro
       - ./scripts/load-matching-wide.ts:/app/scripts/load-matching-wide.ts:ro
+      - ./scripts/load-worker-race.ts:/app/scripts/load-worker-race.ts:ro
       - ./packages:/app/packages:ro
       - ./services:/app/services:ro
       - ./apps/api:/app/apps/api:ro

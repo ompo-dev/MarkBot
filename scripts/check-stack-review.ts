@@ -42,6 +42,11 @@ try{
    const rs=await Promise.all(Array.from({length:40},()=>app.handle(new Request("http://localhost/v1/campaigns",{headers:{Authorization:"Bearer "+user.token}}))));
    assert.ok(rs.every(r=>r.status===200));assert.equal(fallback.metrics.replicaFallbacks,40);
    assert.equal((await rs[0].json() as any[]).length,60);
+   const summary=await app.handle(new Request("http://localhost/v1/advertiser/overview?view=summary&limit=10",{headers:{Authorization:"Bearer "+user.token}}));
+   assert.equal(summary.status,200);const page=await summary.json() as any;
+   assert.equal(page.campaigns.length,10);assert.equal(page.page.total,60);assert.equal(page.summary.totalCampaigns,60);assert.equal(page.page.more,true);
+   const full=await app.handle(new Request("http://localhost/v1/advertiser/overview?campaignId="+page.campaigns[0].id,{headers:{Authorization:"Bearer "+user.token}}));
+   assert.equal(full.status,200);assert.equal((await full.json() as any).campaigns.length,1);
    assert.equal((await app.handle(new Request("http://localhost/v1/does-not-exist"))).status,404);
    assert.equal((await app.handle(new Request("http://localhost/v1/campaigns",{method:"POST",headers:{Authorization:"Bearer "+user.token,"Content-Type":"application/json"},body:"{"}))).status,400);
    const read=new ReadSide(db);
@@ -50,7 +55,7 @@ try{
     const replicated=await read.run(q=>one(q,"SELECT count(*)::int AS n FROM campaigns WHERE advertiser_id=$1",[user.id]));
     assert.equal(replicated.n,60);
     await assert.rejects(read.run(q=>q.query("DELETE FROM campaigns WHERE false")),/READ_MODEL_WRITE_FORBIDDEN/);
-    const result={campaigns:reports.length,reportQueries:statements,fallbackRequests:rs.length,fallbackMs:Math.round(performance.now()-started),replicaReads:read.metrics.replicaReads,replicated:replicated.n,invalidHttpStatusPassed:true};
+    const result={campaigns:reports.length,reportQueries:statements,fallbackRequests:rs.length,fallbackMs:Math.round(performance.now()-started),replicaReads:read.metrics.replicaReads,replicated:replicated.n,invalidHttpStatusPassed:true,summaryPageSize:page.campaigns.length,lazyDetailPassed:true};
     await writeFile("/results/stack-review.json",JSON.stringify(result,null,2));console.log(JSON.stringify(result));
    }finally{await read.close()}
   }finally{await fallback.close()}
