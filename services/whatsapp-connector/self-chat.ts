@@ -1,5 +1,5 @@
 import {all,one} from "../../packages/db";
-import {requireThat,DomainError} from "../../packages/domain";
+import {requireThat,DomainError,id} from "../../packages/domain";
 import type {Actor,Market} from "../../packages/campaigns/market";
 import type {ConnectionService} from "./connection-service";
 import {readOwnedMedia} from "../../packages/campaigns/media";
@@ -63,6 +63,7 @@ export class SelfChat {
   for(const a of this.connector.connectedAdmins()){
    const identity=this.connector.selfIdentity(a);
    if(!identity||!await this.enabled(a,identity))continue;
+   await this.revokeClosed(a,identity);
    const offers=await all(this.market.db,"SELECT o.id,o.proposal_id,p.gross_cents,p.admin_cents,p.share_bps,p.slot_at,p.expires_at,d.name,c.title,c.mode,c.advertiser_id,r.content FROM outbox o JOIN proposals p ON p.id=o.proposal_id JOIN destinations d ON d.id=p.destination_id JOIN campaigns c ON c.id=p.campaign_id JOIN creatives r ON r.id=p.revision_id WHERE o.user_id=$1 AND o.kind='PROPOSAL' AND p.admin_id=$1 AND p.status='OFFERED' AND p.expires_at>now() AND NOT EXISTS(SELECT 1 FROM self_chat_receipts x WHERE x.admin_id=$1 AND x.identity_hash=$2 AND x.event_id=o.id AND x.direction='OUT') ORDER BY o.created_at LIMIT 5",[a.id,identity]);
    for(const p of offers){
     if(!await this.enabled(a,identity)||!await this.claim(a,identity,p.id,"OUT"))continue;
@@ -70,15 +71,37 @@ export class SelfChat {
     const content=p.content;
     const message=["*Nova proposta (SANDBOX)*",p.title+" · "+p.name,"📅 "+new Date(p.slot_at).toLocaleString("pt-BR",{timeZone:"America/Sao_Paulo"}),"Seu repasse: "+money(p.admin_cents)+" ("+p.share_bps/100+"%)","Valor bruto: "+money(p.gross_cents),"",content.cardLinks?.length?"Confira os cartões enviados acima.":content.text,content.link??"","","✅ Aprovar · ❌ Recusar · ✏️ Alterar","MARKBOT APROVAR "+p.proposal_id,"MARKBOT RECUSAR "+p.proposal_id,"MARKBOT ALTERAR "+p.proposal_id].filter(v=>v!=="").join("\n");
     try{
-      for(const [n,media] of (content.media??[]).entries()){const file=await readOwnedMedia(this.market,p.advertiser_id,media.ref,media.kind);requireThat(await this.enabled(a,identity),"SELF_CHAT_DISABLED");const caption=content.cardLinks?.length?"MarkBot · Cartão "+(n+1)+"\n"+(content.cardTexts?.[n]??content.text)+"\n"+content.cardLinks[n]:"MarkBot · prévia "+p.proposal_id;await this.connector.sendSelf(a,identity,media.kind==="IMAGE"?{image:file.bytes,mimetype:file.mime,caption}:{video:file.bytes,mimetype:file.mime,caption});}
+      for(const [n,media] of (content.media??[]).entries()){const file=await readOwnedMedia(this.market,p.advertiser_id,media.ref,media.kind);requireThat(await this.enabled(a,identity)&&await this.offerOpen(p.proposal_id),"OFFER_EXPIRED_OR_UNDELIVERED");const caption=content.cardLinks?.length?"MarkBot · Cartão "+(n+1)+"\n"+(content.cardTexts?.[n]??content.text)+"\n"+content.cardLinks[n]:"MarkBot · prévia "+p.proposal_id;const transport=await this.connector.sendSelf(a,identity,media.kind==="IMAGE"?{image:file.bytes,mimetype:file.mime,caption}:{video:file.bytes,mimetype:file.mime,caption});await this.recordMessage(a,identity,{id:p.id,proposal_id:p.proposal_id},transport,"MEDIA");}
       requireThat(await this.enabled(a,identity),"SELF_CHAT_DISABLED");
       const config=await this.status(a);
+      requireThat(await this.offerOpen(p.proposal_id),"OFFER_EXPIRED_OR_UNDELIVERED");
       const transportId=config.nativeButtons&&message.length<=4096?await this.connector.sendRichSelf(a,identity,nativeButtons(message,[{label:"Aprovar",id:"MARKBOT APROVAR "+p.proposal_id},{label:"Recusar",id:"MARKBOT RECUSAR "+p.proposal_id},{label:"Alterar",id:"MARKBOT ALTERAR "+p.proposal_id}])):await this.connector.sendSelf(a,identity,"MarkBot · proposta\n"+message);
+      await this.recordMessage(a,identity,{id:p.id,proposal_id:p.proposal_id},transportId,"APPROVAL");
       await this.market.ack(a,p.id);
       await this.market.db.query("UPDATE self_chat_receipts SET state='SENT',transport_id=$4 WHERE admin_id=$1 AND identity_hash=$2 AND event_id=$3 AND direction='OUT'",[a.id,identity,p.id,transportId]);
     }
     catch{await this.finish(a,identity,p.id,"OUT","UNCERTAIN")}
    }
+  }
+ }
+ private async offerOpen(pid:string){return !!await one(this.market.db,"SELECT id FROM proposals WHERE id=$1 AND status='OFFERED' AND expires_at>now() AND slot_at>now()+interval '6 hours'",[pid]);}
+ private async recordMessage(a:Actor,identity:string,p:{id:string;proposal_id:string},transportId:string,kind:"APPROVAL"|"MEDIA"){
+  await this.market.db.query("INSERT INTO approval_message_refs(id,proposal_id,outbox_id,admin_id,identity_hash,transport_id,kind) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(admin_id,identity_hash,transport_id) DO NOTHING",[id(),p.proposal_id,p.id,a.id,identity,transportId,kind]);
+ }
+ private async revokeClosed(a:Actor,identity:string){
+  // Backfill existing main approval messages, never unrelated self-chat messages.
+  const legacy=await all(this.market.db,"SELECT r.transport_id,r.event_id,o.proposal_id,r.created_at FROM self_chat_receipts r JOIN outbox o ON o.id=r.event_id WHERE r.admin_id=$1 AND r.identity_hash=$2 AND r.direction='OUT' AND r.state='SENT' AND r.transport_id IS NOT NULL AND o.kind='PROPOSAL' AND o.proposal_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM approval_message_refs m WHERE m.admin_id=r.admin_id AND m.identity_hash=r.identity_hash AND m.transport_id=r.transport_id) LIMIT 100",[a.id,identity]);
+  for(const r of legacy)await this.market.db.query("INSERT INTO approval_message_refs(id,proposal_id,outbox_id,admin_id,identity_hash,transport_id,kind,sent_at) VALUES($1,$2,$3,$4,$5,$6,'APPROVAL',$7) ON CONFLICT DO NOTHING",[id(),r.proposal_id,r.event_id,a.id,identity,r.transport_id,r.created_at]);
+  // Uncertain submission is not retried blindly. Retain evidence for operator reconciliation.
+  await this.market.db.query("UPDATE approval_message_refs SET revoke_state='UNCERTAIN' WHERE admin_id=$1 AND identity_hash=$2 AND revoke_state='CLAIMED' AND revoke_attempt_at<now()-interval '5 minutes'",[a.id,identity]);
+  const rows=await all(this.market.db,"SELECT m.id,m.transport_id,m.sent_at FROM approval_message_refs m JOIN proposals p ON p.id=m.proposal_id WHERE m.admin_id=$1 AND m.identity_hash=$2 AND m.revoke_state='PENDING' AND (p.status IN ('EXPIRED','CANCELLED','CHANGE_REQUESTED','REJECTED') OR (p.status='OFFERED' AND (p.expires_at<=now() OR p.slot_at<=now()+interval '6 hours'))) ORDER BY m.sent_at LIMIT 20",[a.id,identity]);
+  for(const r of rows){
+   if(!await this.enabled(a,identity))break;
+   if(Date.now()-new Date(r.sent_at).getTime()>48*3600000){await this.market.db.query("UPDATE approval_message_refs SET revoke_state='WINDOW_CLOSED' WHERE id=$1 AND revoke_state='PENDING'",[r.id]);continue;}
+   const claimed=await one(this.market.db,"UPDATE approval_message_refs SET revoke_state='CLAIMED',revoke_attempt_at=now() WHERE id=$1 AND revoke_state='PENDING' RETURNING id",[r.id]);
+   if(!claimed)continue;
+   try{await this.connector.revokeSelf(a,identity,r.transport_id);await this.market.db.query("UPDATE approval_message_refs SET revoke_state='SUBMITTED',revoke_submitted_at=now() WHERE id=$1",[r.id]);}
+   catch{await this.market.db.query("UPDATE approval_message_refs SET revoke_state='UNCERTAIN' WHERE id=$1",[r.id]);}
   }
  }
 }

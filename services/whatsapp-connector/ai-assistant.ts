@@ -2,7 +2,7 @@ import {randomBytes} from "node:crypto";
 import {z} from "zod";
 import {all,one} from "../../packages/db";
 import {CampaignInput,Creative,Rules,Category,Geo,id,hash,canonicalJson,requireThat,DomainError,hours,time} from "../../packages/domain";
-import {brl,quote} from "../../packages/pricing";
+import {brl,quote,quoteV2,pricingFactors} from "../../packages/pricing";
 import type {Actor,Market} from "../../packages/campaigns/market";
 import type {ConnectionService} from "./connection-service";
 import {nativeButtons} from "./rich";
@@ -244,27 +244,31 @@ export class SelfAssistant{
    case "TIME":return show(prefix+"Qual horário? Ex.: 7h, 7h a 10h ou 7h, 18h.");
    case "PRICE":return show(prefix+"Como quer anunciar?",[opt("Valor do investimento","MB_PRICE_BUDGET"),opt("Meta de pessoas","MB_PRICE_AUTO")]);
    case "BUDGET":return show(prefix+"Quanto deseja investir? Ex.: 150");
-   case "PREF":return show(prefix+"Preferências opcionais",[opt("Localização","MB_PREF_GEO"),opt("Meta de pessoas","MB_PREF_REACH"),opt("Grupo específico","MB_PREF_GROUP"),opt("Dia / horário","MB_PREF_DATE"),opt("Remover filtros","MB_PREF_CLEAR")]);
+   case "PREF":return show(prefix+"Preferências opcionais",[opt("Localização","MB_PREF_GEO"),opt("Meta de pessoas","MB_PREF_REACH"),opt("Dia / horário","MB_PREF_DATE"),opt("Remover filtros","MB_PREF_CLEAR")]);
    case "GEO":return show(prefix+"Onde anunciar? (opcional)\nEx.: cidade: Gravataí; bairro: Centro; rua: Brasil. Informe apenas os campos que quiser.",[opt("Sem localização","MB_GEO_SKIP")]);
    case "REACH":return show(prefix+"Quantas pessoas quer alcançar? Ex.: 1000");
-   case "TARGET":return show(prefix+"Informe o nome exato do grupo. * = qualquer grupo.");
-   case "FINAL_EDIT":return show(prefix+"O que quer ajustar?",[opt("Anúncio","MB_FINAL_CREATIVE"),opt("Investimento","MB_FINAL_PRICE"),opt("Dia / horário","MB_PREF_DATE"),opt("Categoria","MB_FINAL_CATEGORY"),opt("Localização","MB_PREF_GEO")]);
+   case "TARGET":return show(prefix+"A distribuição usa grupos anônimos. Escolha localização ou meta de pessoas.",[opt("Localização","MB_PREF_GEO"),opt("Meta de pessoas","MB_PREF_REACH")]);
+   case "FINAL_EDIT":return show(prefix+"O que quer ajustar?",[opt("Anúncio","MB_FINAL_CREATIVE"),opt("Investimento","MB_FINAL_PRICE"),opt("Dia / horário","MB_PREF_DATE"),opt(ctx.recurring?"Publicação única":"Publicações recorrentes","MB_RECURRENCE"),opt("Categoria","MB_FINAL_CATEGORY"),opt("Localização","MB_PREF_GEO")]);
    case "FINAL":{
     requireThat(d,"DRAFT_INCOMPLETE");
     if(d.approvedCreativeKey!==creativeKey()){step="REVIEW";return render("Revise o anúncio antes de confirmar.");}
     const slots=scheduleCandidates(d).filter(x=>time(x)>this.m.now()+hours(12));
     if(!slots.length){step="DATE";return render(scheduleCandidates(d).some(x=>time(x)>this.m.now())?"O horário exige pelo menos 12h de antecedência.":"A data e o horário da campanha já passaram.");}
     let targetId:string|null=null;
-    if(d.targetGroup){const rows=await all(this.m.db,"SELECT id,name FROM destinations WHERE state='ACTIVE' AND mode='SIMULATED' AND verified_at IS NOT NULL AND authorized_at IS NOT NULL");const matches=rows.filter(r=>norm(r.name)===norm(d!.targetGroup!));if(matches.length!==1){step="TARGET";return render("Grupo não disponível ou nome ambíguo.");}targetId=matches[0].id;}
-    let estimate={cost:0,coverage:0,count:0};const auto=d.pricingMode==="AUTO";d.resolvedSlot=undefined;
-    for(const slot of slots){const e=await this.m.estimateInventory({category:d.category!,geo:d.geo,scheduledAt:slot,targetId,desiredAudience:d.desiredAudience??(auto?1:undefined),budgetCents:auto?undefined:d.budgetCents??undefined});if(e.count&&(!d.desiredAudience||e.coverage>=d.desiredAudience)){estimate=e;d.resolvedSlot=slot;break;}}
-    if(auto&&!estimate.count){requireThat(d.desiredAudience,"REACH_REQUIRED");estimate.cost=quote(d.desiredAudience,d.geo,1000,0).gross;estimate.coverage=0;}
+    d.targetGroup=null;
+    let estimate={cost:0,coverage:0,count:0};const auto=d.pricingMode==="AUTO";d.resolvedSlot=undefined;const cr=creative(),pricing=await this.m.pricingConfig(this.m.db);
+    for(const slot of slots){const e=await this.m.estimateInventory({category:d.category!,geo:d.geo,scheduledAt:slot,targetId,desiredAudience:d.desiredAudience??(auto?1:undefined),budgetCents:auto?undefined:d.budgetCents??undefined,creative:cr});if(e.count&&(!d.desiredAudience||e.coverage>=d.desiredAudience)){estimate=e;d.resolvedSlot=slot;break;}}
+    if(auto&&!estimate.count){requireThat(d.desiredAudience,"REACH_REQUIRED");estimate.cost=(pricing.version===2?quoteV2(d.desiredAudience,1000,0,pricingFactors(d.geo,time(slots[0]),this.m.now(),cr,1,1),pricing.parameters):quote(d.desiredAudience,d.geo,1000,0)).gross;estimate.coverage=0;}
     if(auto){d.budgetCents=estimate.cost;d.estimated=true;}else d.estimated=false;
     if(!d.resolvedSlot&&slots.length>1)d.resolvedSlot=slots[0];
+    const recurring=ctx.recurring===true;
+    if(recurring&&(slots.length<2||slots.length>30||d.window?.endTime)){step="FINAL_EDIT";return render("Para recorrência, informe de 2 a 30 horários exatos, sem intervalo flexível.");}
+    if(recurring){d.resolvedSlot=slots[0];if(auto){let max=0;for(const slot of slots){const e=await this.m.estimateInventory({category:d.category!,geo:d.geo,scheduledAt:slot,desiredAudience:d.desiredAudience??1,creative:cr});if(e.coverage<(d.desiredAudience??1)){step="FINAL_EDIT";return render("Não há inventário suficiente em todos os horários. Altere a programação ou a meta.");}max=Math.max(max,e.cost);}d.budgetCents=max*slots.length;}}
     const p=draftPreview(d,this.m.now());if(!p.campaign){step="PRICE";return render("Revise as condições da campanha.");}
-    const cr=creative(),code=randomBytes(4).toString("hex");
-    const msg=p.summary+(d.targetGroup?"\nGrupo: "+d.targetGroup:"")+(auto?"\nValor estimado; alcance potencial, sem garantia de visualizações.":"")+"\n\nConfirmar pagamento antecipado de teste de "+brl(p.campaign.budgetCents)+"? Distribuição após pagamento. Saldo não utilizado será destinado à devolução."
-    return show(prefix+msg,[opt("Confirmar","confirmar "+code),opt("Editar","MB_FINAL_EDIT"),opt("Cancelar","MB_CANCEL")],true,{type:"CAMPAIGN",campaign:p.campaign,targetId,maximizeBudget:!d.desiredAudience,upfront:true,creative:cr},code);
+    const campaign=recurring?CampaignInput.parse({...p.campaign,recurringSlots:slots}):p.campaign;
+    const code=randomBytes(4).toString("hex");
+    const msg=p.summary+(recurring?"\nRecorrência: "+slots.length+" horários. Orçamento total dividido entre ocorrências; meta de alcance por horário.":"\nPublicação única dentro da janela escolhida.")+(auto?"\nValor estimado; alcance potencial, sem garantia de visualizações.":"")+"\n\nConfirmar pagamento antecipado de teste de "+brl(p.campaign.budgetCents)+"? Distribuição após pagamento. Saldo não utilizado será destinado à devolução."
+    return show(prefix+msg,[opt("Confirmar","confirmar "+code),opt("Editar","MB_FINAL_EDIT"),opt("Cancelar","MB_CANCEL")],true,{type:"CAMPAIGN",campaign,schedulePreference:scheduleLabel(d),scheduleSlots:slots,pricingVersion:pricing.version,targetId,maximizeBudget:!d.desiredAudience,upfront:true,creative:cr},code);
    }
    case "ADS":{const rows=await this.m.listCampaigns(await this.advertiser(a));ctx.rows=rows.map(r=>({id:r.id,title:r.title,status:campaignStatusLabel(r.status)}));return show(prefix+(rows.length?"Meus anúncios":"Você ainda não tem campanhas."),page(ctx.rows,"MB_CAM_",r=>r.title+" · "+r.status));}
    case "CAMPAIGN":{if(!active){step="ADS";return render();}const r=await this.m.report(await this.advertiser(a),active);if(ctx.showStored===true){try{await sendStored(active);}catch{notice="Não consegui exibir o anúncio. Use Ver anúncio para tentar novamente.";}delete ctx.showStored;}const elapsed=time(r.campaign.scheduled_at)<=this.m.now(),status=campaignStatusLabel(r.campaign.status,r.payment?.status);return show((notice?notice+"\n\n":"")+r.campaign.title+"\n"+status+"\nInvestimento: "+brl(r.campaign.budget_cents)+"\nPublicação: "+new Date(r.campaign.scheduled_at).toLocaleString("pt-BR",{timeZone:"America/Sao_Paulo"})+(r.potentialAudience?"\nAlcance potencial: "+r.potentialAudience.toLocaleString("pt-BR"):"")+(r.payment?.unused_refund_cents?"\nSaldo para devolução: "+brl(r.payment.unused_refund_cents):"")+(elapsed&&!["COMPLETED","REFUNDED","REFUND_REVIEW","SCHEDULED"].includes(r.campaign.status)?"\nO horário da campanha já passou.":"")+"\n\nQuer editar algo?",[opt("Editar anúncio","MB_AD_EDIT"),...(!elapsed&&!["PAID","EXPIRED","LATE_PAYMENT_REFUND_REQUIRED","REFUNDED"].includes(r.payment?.status??"")&&!["EXPIRED","REFUND_REVIEW","REFUNDED","CANCELLED"].includes(r.campaign.status)?[opt("Ver Pix","MB_PIX")]:[]),...(!elapsed&&r.payment?.status==="PENDING"&&r.payment.local_demo?[opt("Simular pagamento","MB_SIM_PAY")]:[]),opt("Ver anúncio","MB_AD_VIEW"),opt("Atualizar","MB_STATUS")]);}
@@ -401,7 +405,7 @@ export class SelfAssistant{
      if(d.adFormat!=="CAROUSEL"&&turn.link&&(!ctx.needsPurchaseCTA||!ctx.instagramLink||turn.link!==ctx.instagramLink||acceptsInstagram||d.link===turn.link||/\b(?:usar|use|utilize|comprar pelo|compras pelo|compra pelo)\b.*\binstagram\b/.test(q)))d.link=turn.link;
      if(ctx.needsInstagram&&ctx.instagramLink&&d.text&&d.link!==ctx.instagramLink&&!d.text.includes(ctx.instagramLink)){const suffix="\nInstagram: "+ctx.instagramLink;d.text=d.text.slice(0,1800-suffix.length)+suffix;d.title=d.text.slice(0,120);}
      if(turn.ctaLabel)d.ctaLabel=turn.ctaLabel;
-     if(turn.targetGroup)d.targetGroup=turn.targetGroup;
+     if(turn.targetGroup)d.targetGroup=null;
      if(turn.date){d.date=turn.date.date;d.window={...d.window,endDate:turn.date.endDate};delete d.resolvedSlot;}
      if(turn.time){d.localTime=turn.time.localTime;d.window={endDate:d.window?.endDate,...turn.time.window};delete d.resolvedSlot;}
      if(turn.budgetCents){d.budgetCents=turn.budgetCents;d.desiredAudience=null;d.pricingMode="BUDGET";}
@@ -549,12 +553,12 @@ export class SelfAssistant{
   if(step==="TIME"){const t=timeInput(request);if(!t)return render("Horário inválido.");d.localTime=t.localTime;d.window={endDate:d.window?.endDate,...t.window};const slots=scheduleCandidates(d);if(!slots.some(x=>time(x)>this.m.now()))return render("A data e o horário informados já passaram. Escolha outro horário ou volte para alterar a data.");if(!slots.some(x=>time(x)>this.m.now()+hours(12)))return render("Esse horário ainda não passou, mas exige pelo menos 12h de antecedência.");step=ctx.agent?afterCreative():"GEO";return render();}
   if(step==="PRICE"){if(q==="mb_pref"||q==="preferencias"){step="PREF";return render();}if(q==="mb_price_auto"||q==="calcular valor"||q==="calcular"){d.pricingMode="AUTO";d.budgetCents=null;step="REACH";return render();}if(q==="mb_price_budget"){step="BUDGET";return render();}}
   if(step==="PRICE"||step==="BUDGET"){const cents=parseReais(request)??(aiMode?budgetFromRequest(request,true):null);if(!cents)return render("Informe um valor em reais ou escolha Meta de pessoas.");d.budgetCents=cents;d.desiredAudience=null;d.pricingMode="BUDGET";step="FINAL";return render();}
-  if(step==="PREF"){const map:Record<string,string>={mb_pref_geo:"GEO",mb_pref_reach:"REACH",mb_pref_group:"TARGET",mb_pref_date:"DATE"};if(q==="mb_pref_clear"){d.geo={};d.desiredAudience=null;d.targetGroup=null;step="PRICE";return render();}if(map[q]){step=map[q];return render();}return render();}
+  if(step==="PREF"){const map:Record<string,string>={mb_pref_geo:"GEO",mb_pref_reach:"REACH",mb_pref_date:"DATE"};if(q==="mb_pref_clear"){d.geo={};d.desiredAudience=null;d.targetGroup=null;step="PRICE";return render();}if(map[q]){step=map[q];return render();}return render();}
   if(step==="GEO"){const g=q==="mb_geo_skip"?{}:geoInput(request);if(!g)return render("Localização inválida.");d.geo=g;ctx.geoAnswered=true;step=ctx.agent?afterCreative():"PRICE";return render();}
   if(step==="REACH"){const n=request.replace(/\./g,"");if(!/^\d{1,7}$/.test(n)||Number(n)<1||Number(n)>1000000)return render("Informe uma quantidade entre 1 e 1.000.000.");d.desiredAudience=Number(n);d.pricingMode="AUTO";d.budgetCents=null;step="FINAL";return render();}
-  if(step==="TARGET"){if(request.length>120)return render("Nome muito longo.");d.targetGroup=request==="*"?null:request;step="PRICE";return render();}
+  if(step==="TARGET"){d.targetGroup=null;step=q==="mb_pref_reach"?"REACH":q==="mb_pref_geo"?"GEO":"PREF";return render("A distribuição usa grupos anônimos.");}
   if(step==="FINAL"&&q==="mb_final_edit"){step="FINAL_EDIT";return render();}
-  if(step==="FINAL_EDIT"){const map:Record<string,string>={mb_final_creative:"EDIT",mb_final_price:"PRICE",mb_pref_date:"DATE",mb_final_category:"CATEGORY",mb_pref:"PREF",mb_pref_geo:"GEO"};if(map[q]){step=map[q];return render();}return render();}
+  if(step==="FINAL_EDIT"){if(q==="mb_recurrence"){ctx.recurring=!ctx.recurring;step="FINAL";return render();}const map:Record<string,string>={mb_final_creative:"EDIT",mb_final_price:"PRICE",mb_pref_date:"DATE",mb_final_category:"CATEGORY",mb_pref:"PREF",mb_pref_geo:"GEO"};if(map[q]){step=map[q];return render();}return render();}
   return render("Escolha uma opção.");
  }catch(e){try{await this.reply(a,i,"Não foi possível concluir. "+(e instanceof DomainError?e.code:"Confira os dados e tente novamente."))}catch{}}
  }
@@ -572,7 +576,12 @@ export class SelfAssistant{
  if(p.type==="CAMPAIGN"){
  const c=CampaignInput.parse(p.campaign),creative=Creative.parse(p.creative);requireThat(c.mode==="SIMULATED"&&time(c.scheduledAt)>this.m.now()+hours(12),"CAMPANHA_INVALIDA");
  const cid=id();await this.m.db.tx(async q=>{let profile=await one(q,"SELECT advertiser_id FROM ai_advertiser_profiles WHERE admin_id=$1",[a.id]);if(!profile){const advertiser=id();await q.query("INSERT INTO users(id,name,role,token_hash,verified_at) VALUES($1,$2,'ADVERTISER',$3,now())",[advertiser,"Anunciante vinculado ao administrador",hash(randomBytes(32).toString("hex"))]);await q.query("INSERT INTO ai_advertiser_profiles(admin_id,advertiser_id) VALUES($1,$2)",[a.id,advertiser]);profile={advertiser_id:advertiser}}
- await q.query("INSERT INTO campaigns(id,advertiser_id,title,category,geo,desired_audience,budget_cents,scheduled_at,mode,status,target_destination_id,maximize_budget) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'SIMULATED','PREVIEW_READY',$9,$10)",[cid,profile.advertiser_id,c.title,c.category,JSON.stringify(c.geo),c.desiredAudience,c.budgetCents,c.scheduledAt,p.targetId??null,!!p.maximizeBudget]);
+ const pricing=await this.m.pricingConfig(q,p.pricingVersion??1);
+ await q.query("INSERT INTO campaigns(id,advertiser_id,title,category,geo,desired_audience,budget_cents,scheduled_at,mode,status,target_destination_id,maximize_budget,schedule_preference,pricing_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'SIMULATED','PREVIEW_READY',$9,$10,$11,$12)",[cid,profile.advertiser_id,c.title,c.category,JSON.stringify(c.geo),c.desiredAudience,c.budgetCents,c.scheduledAt,null,!!p.maximizeBudget,typeof p.schedulePreference==="string"?p.schedulePreference.slice(0,500):null,pricing.version]);
+ const slots=z.array(z.iso.datetime({offset:true})).max(744).parse(p.scheduleSlots??[c.scheduledAt]).filter(s=>time(s)>this.m.now()+hours(12));
+ requireThat(slots.includes(c.scheduledAt),"BOOKING_CUTOFF");
+ if(c.recurringSlots){const {saveOccurrences}=await import("../../packages/campaigns/recurrence");await saveOccurrences(q,cid,c.scheduledAt,c.recurringSlots,c.budgetCents,this.m.now());}
+ for(const slot of new Set(slots))await q.query("INSERT INTO campaign_windows(id,campaign_id,starts_at,ends_at) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",[id(),cid,slot,new Date(time(slot)+60000).toISOString()]);
  let total=0;for(const asset of creative.media){const owned=await one(q,"SELECT bytes FROM media WHERE ref=$1 AND user_id=$2 AND kind=$3",[asset.ref,profile.advertiser_id,asset.kind]);requireThat(owned,"MEDIA_NOT_OWNED",403);total+=owned.bytes;}requireThat(total<=40*1024*1024,"CREATIVE_MEDIA_TOTAL_LIMIT",400);
  await q.query("INSERT INTO creatives(id,campaign_id,revision,content,content_hash) VALUES($1,$2,1,$3,$4)",[id(),cid,JSON.stringify(creative),hash(canonicalJson(creative))]);
  await this.m.event(q,a.id,"AI_CAMPAIGN_DRAFT_CREATED",cid)});

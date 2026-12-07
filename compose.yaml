@@ -53,8 +53,15 @@ services:
       READ_DATABASE_URL: postgresql://markbot:${POSTGRES_PASSWORD}@postgres-read:5432/markbot_app
       REDIS_URL: redis://redis:6379
       MARKBOT_MODE: development
+      MARKBOT_PRICING_VERSION: ${MARKBOT_PRICING_VERSION:-2}
+      MARKBOT_TRACKING_ENABLED: ${MARKBOT_TRACKING_ENABLED:-true}
+      MARKBOT_TRACKING_BASE_URL: ${MARKBOT_TRACKING_BASE_URL:-}
       MARKBOT_CONNECTOR_LAB: ${MARKBOT_CONNECTOR_LAB:-false}
       MARKBOT_LOCAL_QR: "true"
+      MARKBOT_REMOTE_HOST: ${MARKBOT_REMOTE_HOST:-}
+      MARKBOT_REMOTE_VIEWER: ${MARKBOT_REMOTE_VIEWER:-}
+      MARKBOT_REMOTE_ADMIN_ID: ${MARKBOT_REMOTE_ADMIN_ID:-}
+      MARKBOT_OWNER_ID: ${MARKBOT_OWNER_ID:-}
       MARKBOT_AI_AVAILABLE: ${MARKBOT_AI_AVAILABLE:-true}
       GEMINI_KEY_FILE: /run/secrets/gemini_key
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.1-flash-lite}
@@ -98,6 +105,7 @@ services:
       DATABASE_URL: postgresql://markbot:${POSTGRES_PASSWORD}@postgres:5432/markbot_app
       REDIS_URL: redis://redis:6379
       MARKBOT_MODE: development
+      MARKBOT_PRICING_VERSION: ${MARKBOT_PRICING_VERSION:-2}
       MEDIA_DIR: /data/media
     volumes:
       - media:/data/media

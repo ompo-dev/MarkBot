@@ -15,7 +15,11 @@ import {
   time,
   type Rules as RuleSet,
 } from "../domain";
-import { openness, quote, brl } from "../pricing";
+import { openness, quote, quoteV2, pricingFactors, brl } from "../pricing";
+import {selectInventory} from "../pricing/inventory";
+import {occurrences,saveOccurrences,sufficientCoverage} from "./recurrence";
+import {observedDemand} from "../pricing/demand";
+import {prepareTrackingLinks,campaignMetrics,publicationCreative} from "../../services/campaign-metrics";
 import { FakeConnector } from "../../services/whatsapp-connector";
 import { randomBytes } from "node:crypto";
 export type Actor = {
@@ -93,6 +97,31 @@ export class Market {
       [notificationId, user, text, kind, proposal ?? null],
     );
     await q.query("INSERT INTO job_outbox(id,queue,kind) VALUES($1,'whatsapp','flush') ON CONFLICT DO NOTHING",[notificationId]);
+  }
+  async pricingConfig(q:Query,selectedVersion?:number){
+    const version=selectedVersion??Number(process.env.MARKBOT_PRICING_VERSION??1);
+    requireThat(version===1||version===2,"UNKNOWN_PRICING_VERSION");
+    const row=await one(q,"SELECT parameters FROM pricing_parameters WHERE version=$1",[version]);
+    requireThat(row,"PRICING_PARAMETERS_MISSING");
+    return {version,parameters:row.parameters};
+  }
+  async proposalEvent(q:Query,pid:string,previous:string|null,next:string,actor:string|null,reason:string){
+    await q.query("INSERT INTO proposal_events(id,proposal_id,actor_id,previous_status,next_status,reason,occurred_at,event_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(event_key) DO NOTHING",[id(),pid,actor,previous,next,reason,iso(this.now()),pid+":"+reason+":"+next]);
+  }
+  async scheduleDelivery(q:Query,pid:string,slotAt:string){
+    const did=id();
+    await q.query("INSERT INTO deliveries(id,proposal_id,status,publish_at) VALUES($1,$2,'SCHEDULED',$3)",[did,pid,slotAt]);
+    const creative=await one(q,"SELECT r.content FROM proposals p JOIN creatives r ON r.id=p.revision_id WHERE p.id=$1",[pid]);
+    if(creative)await prepareTrackingLinks(q,did,creative.content);
+    return did;
+  }
+  async publicationPreview(a:Actor,pid:string){
+    this.role(a,"ADMIN");
+    return this.db.tx(async q=>{
+      const p=await one(q,"SELECT l.id,r.content FROM deliveries l JOIN proposals p ON p.id=l.proposal_id JOIN creatives r ON r.id=p.revision_id WHERE p.id=$1 AND p.admin_id=$2 AND l.status IN ('SCHEDULED','ASSISTED_PENDING')",[pid,a.id]);
+      requireThat(p,"NOT_FOUND",404);
+      return {...await publicationCreative(q,p.id,p.content),sandbox:true};
+    });
   }
   async campaign(q: Query, a: Actor, cid: string) {
     this.role(a, "ADVERTISER");
@@ -318,8 +347,10 @@ export class Market {
     const x = CampaignInput.parse(input);
     requireThat(time(x.scheduledAt) > this.now() + hours(12), "BOOKING_CUTOFF");
     const cid = id();
-    await this.db.query(
-      "INSERT INTO campaigns(id,advertiser_id,title,category,geo,desired_audience,budget_cents,scheduled_at,mode) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+    const config=await this.pricingConfig(this.db);
+    await this.db.tx(async q=>{
+    await q.query(
+      "INSERT INTO campaigns(id,advertiser_id,title,category,geo,desired_audience,budget_cents,scheduled_at,mode,pricing_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
       [
         cid,
         a.id,
@@ -330,8 +361,12 @@ export class Market {
         x.budgetCents,
         x.scheduledAt,
         x.mode,
+        config.version,
       ],
     );
+    await q.query("INSERT INTO campaign_windows(id,campaign_id,starts_at,ends_at) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",[id(),cid,x.scheduledAt,iso(time(x.scheduledAt)+60000)]);
+    await saveOccurrences(q,cid,x.scheduledAt,x.recurringSlots,x.budgetCents,this.now());
+    });
     return { id: cid, status: "DRAFT" };
   }
   async addCreative(a: Actor, cid: string, input: unknown) {
@@ -449,7 +484,7 @@ export class Market {
       return { status: "CREATIVE_APPROVED" };
     });
   }
-  async eligible(q: Query, c: Row, d: Row, r: Row) {
+  async eligible(q: Query, c: Row, d: Row, r: Row,excludeProposal?:string) {
     const now = this.now(),
       at = time(c.scheduled_at),
       rules = r.rules as RuleSet;
@@ -474,8 +509,8 @@ export class Market {
     }
     const reserved = await all(
       q,
-      "SELECT slot_at FROM proposals WHERE destination_id=$1 AND status=ANY($2::text[]) AND slot_at BETWEEN $3 AND $4",
-      [d.id, active, iso(at - hours(168)), iso(at + hours(168))],
+      "SELECT slot_at FROM proposals WHERE destination_id=$1 AND (status=ANY($2::text[]) OR (status='OFFERED' AND campaign_id=$5 AND expires_at>$7)) AND slot_at BETWEEN $3 AND $4 AND ($6::text IS NULL OR id<>$6)",
+      [d.id, active, iso(at - hours(168)), iso(at + hours(168)),c.id??"",excludeProposal??null,iso(now)],
     );
     if (
       reserved.some(
@@ -500,20 +535,28 @@ export class Market {
       return false;
     return true;
   }
-  async estimateInventory(input:{category:string;geo:Record<string,string>;scheduledAt:string;desiredAudience?:number;budgetCents?:number;targetId?:string|null}){
+  async estimateInventory(input:{category:string;geo:Record<string,string>;scheduledAt:string;desiredAudience?:number;budgetCents?:number;targetId?:string|null;creative?:{presentation?:string;format?:string;media?:unknown[]}}){
     const at=time(input.scheduledAt);
     if(!Number.isFinite(at)||at-this.now()<=hours(12))return {cost:0,coverage:0,count:0};
     const c={category:input.category,geo:input.geo,scheduled_at:input.scheduledAt,mode:"SIMULATED"};
+    const config=await this.pricingConfig(this.db);
     const candidates=[];
     for(const d of await all(this.db,"SELECT * FROM destinations WHERE state='ACTIVE' AND mode='SIMULATED' AND ($1::text IS NULL OR id=$1)",[input.targetId??null])){
       const r=await this.rule(this.db,d.id);
       if(!r||!await this.eligible(this.db,c,d,r))continue;
-      const price=quote(d.members,c.geo,r.share_bps,r.rules.minPayoutCents);
-      if(price.viable)candidates.push({d,price});
+      candidates.push({d,r});
     }
-    candidates.sort((x,y)=>Number(y.d.category===c.category)-Number(x.d.category===c.category)||x.price.gross/x.d.members-y.price.gross/y.d.members||x.d.id.localeCompare(y.d.id));
+    const available=candidates.reduce((n,x)=>n+x.d.members,0);
+    const demand=await observedDemand(this.db,c,available,input.desiredAudience??available,this.now());
+    const scarcity=demand.scarcity;
+    const priced=candidates.map(({d,r})=>({d,price:config.version===2?quoteV2(d.members,r.share_bps,r.rules.minPayoutCents,pricingFactors(c.geo,at,this.now(),input.creative,scarcity,1),config.parameters):quote(d.members,c.geo,r.share_bps,r.rules.minPayoutCents)})).filter(x=>x.price.viable);
+    if(config.version===2){
+      const chosen=selectInventory(priced,input.budgetCents??100000000,input.desiredAudience??1000000,!input.desiredAudience);
+      return {cost:chosen.cost,coverage:chosen.coverage,count:chosen.selected.length,optimal:chosen.optimal};
+    }
+    priced.sort((x,y)=>Number(y.d.category===c.category)-Number(x.d.category===c.category)||x.price.gross/x.d.members-y.price.gross/y.d.members||x.d.id.localeCompare(y.d.id));
     let cost=0,coverage=0,count=0;
-    for(const {d,price} of candidates){
+    for(const {d,price} of priced){
       if(cost+price.gross>(input.budgetCents??100000000)||coverage>=(input.desiredAudience??1000000)*1.5)continue;
       cost+=price.gross;coverage+=d.members;count++;
     }
@@ -532,6 +575,16 @@ export class Market {
         [c.approved_revision_id],
       );
       requireThat(rev, "CREATIVE_NOT_APPROVED");
+      const config=await this.pricingConfig(q,c.pricing_version);
+      const window=await one(q,"SELECT min(starts_at) AS start_at FROM campaign_windows WHERE campaign_id=$1",[cid]);
+      const cutoff=Math.min(at,window?.start_at?time(window.start_at):at)-hours(6);
+      requireThat(now<cutoff,"BOOKING_CUTOFF");
+      let cost=0,coverage=0;
+      const ids:string[]=[];
+      const slots=await occurrences(q,c as {id:string;scheduled_at:string;budget_cents:number});
+      for(const occurrence of slots){
+      const slotAt=occurrence.slot_at,at=time(slotAt),slotCampaign={...c,scheduled_at:slotAt};
+      const slotBudget=Number(occurrence.budget_cents);
       const candidates = [];
       for (const d of await all(
         q,
@@ -539,30 +592,26 @@ export class Market {
         [c.mode,c.target_destination_id??null],
       )) {
         const r = await this.rule(q, d.id);
-        if (!r || !(await this.eligible(q, c, d, r))) continue;
-        const price = quote(
-          d.members,
-          c.geo,
-          r.share_bps,
-          r.rules.minPayoutCents,
-        );
-        if (price.viable && price.gross <= c.budget_cents)
-          candidates.push({ d, r, price });
+        if (!r || !(await this.eligible(q, slotCampaign, d, r))) continue;
+        candidates.push({d,r});
       }
-      candidates.sort(
+      const available=candidates.reduce((n,x)=>n+x.d.members,0);
+      const demand=await observedDemand(q,slotCampaign,available,c.desired_audience,now);
+      const scarcity=demand.scarcity;
+      const priced=candidates.map(({d,r})=>({d,r,price:config.version===2?quoteV2(d.members,r.share_bps,r.rules.minPayoutCents,pricingFactors(c.geo,at,now,rev.content,scarcity,1),config.parameters):quote(d.members,c.geo,r.share_bps,r.rules.minPayoutCents)})).filter(x=>x.price.viable&&x.price.gross<=slotBudget);
+      priced.sort(
         (x, y) =>
           Number(y.d.category === c.category) -
             Number(x.d.category === c.category) ||
           x.price.gross / x.d.members - y.price.gross / y.d.members ||
           x.d.id.localeCompare(y.d.id),
       );
-      let cost = 0,
-        coverage = 0;
-      const ids: string[] = [];
-      for (const { d, r, price } of candidates) {
+      let slotCost=0,slotCoverage=0;
+      const selection=config.version===2?selectInventory(priced,slotBudget,c.desired_audience,!!c.maximize_budget):null;
+      for (const { d, r, price } of selection?.selected??priced) {
         if (
-          cost + price.gross > c.budget_cents ||
-          (!c.maximize_budget&&coverage >= c.desired_audience * 1.5)
+          slotCost + price.gross > slotBudget ||
+          (!c.maximize_budget&&slotCoverage >= c.desired_audience * 1.5)
         )
           continue;
         const pid = id();
@@ -577,18 +626,22 @@ export class Market {
             r.id,
             d.consent_revision,
             d.connection_id,
-            c.scheduled_at,
+            slotAt,
             d.members,
             price.gross,
             price.shareBps,
             price.admin,
             price.platform,
             price.cost,
-            iso(min(now + hours(24), at - hours(6))),
+            iso(min(now + hours(24), cutoff)),
           ],
         );
+        await q.query("UPDATE proposals SET pricing_version=$2,pricing_snapshot=$3,approval_deadline=$4,occurrence_id=$5 WHERE id=$1",[pid,config.version,JSON.stringify({members:d.members,category:c.category,geo:c.geo,slotAt,minimumPayoutCents:r.rules.minPayoutCents,parameters:config.parameters,...price,demand}),iso(min(now+hours(24),cutoff)),occurrence.id]);
+        await q.query("INSERT INTO audience_snapshots(id,proposal_id,members,stage,captured_at) VALUES($1,$2,$3,'OFFER',$4) ON CONFLICT(proposal_id,stage) DO NOTHING",[id(),pid,d.members,iso(now)]);
+        await this.proposalEvent(q,pid,null,"OFFERED",a.id,"MATCHED");
         if(r.rules.autoApprove===true&&c.mode==="SIMULATED"&&await one(q,"SELECT id FROM payments WHERE campaign_id=$1 AND upfront AND status='PAID'",[cid])){
           await q.query("UPDATE proposals SET status='HELD',decision_at=$2,hold_until=$3 WHERE id=$1",[pid,iso(now),iso(at-hours(4))]);
+          await this.proposalEvent(q,pid,"OFFERED","HELD",d.admin_id,"AUTO_APPROVAL");
           await this.event(q,d.admin_id,"AUTO_APPROVED_BY_GROUP_RULES",pid);
         }else await this.notify(
           q,
@@ -621,6 +674,9 @@ export class Market {
         ids.push(pid);
         cost += price.gross;
         coverage += d.members;
+        slotCost+=price.gross;
+        slotCoverage+=d.members;
+      }
       }
       await q.query("UPDATE campaigns SET status=$2 WHERE id=$1", [
         cid,
@@ -638,7 +694,7 @@ export class Market {
     this.role(a, "ADMIN");
     return all(
       this.db,
-      "SELECT p.*,d.name AS destination_name,c.title,c.mode,r.content AS preview FROM proposals p JOIN destinations d ON d.id=p.destination_id JOIN campaigns c ON c.id=p.campaign_id JOIN creatives r ON r.id=p.revision_id WHERE p.admin_id=$1 ORDER BY p.created_at DESC",
+      "SELECT p.*,d.name AS destination_name,c.title,c.mode,c.category,c.scheduled_at,c.schedule_preference,r.content AS preview FROM proposals p JOIN destinations d ON d.id=p.destination_id JOIN campaigns c ON c.id=p.campaign_id JOIN creatives r ON r.id=p.revision_id WHERE p.admin_id=$1 ORDER BY p.created_at DESC",
       [a.id],
     );
   }
@@ -673,7 +729,7 @@ export class Market {
             time(p.slot_at) - hours(6),
           );
           await q.query(
-            "UPDATE proposals SET notified_at=$2,expires_at=$3 WHERE id=$1",
+            "UPDATE proposals SET notified_at=$2,expires_at=$3,approval_deadline=$3 WHERE id=$1",
             [p.id, iso(this.now()), iso(expiry)],
           );
         }
@@ -697,7 +753,7 @@ export class Market {
       requireThat(
         p.status === "OFFERED" &&
           p.notified_at &&
-          time(p.expires_at) > this.now(),
+          time(p.expires_at) > this.now() && (!p.approval_deadline||time(p.approval_deadline)>this.now()) && time(p.slot_at)-hours(6)>this.now(),
         "OFFER_EXPIRED_OR_UNDELIVERED",
       );
       const c = await one(q, "SELECT * FROM campaigns WHERE id=$1", [
@@ -723,7 +779,7 @@ export class Market {
         ]);
         requireThat(
           d.consent_revision === p.consent_revision &&
-            (await this.eligible(q, c, d, r)),
+            (await this.eligible(q, {...c,scheduled_at:p.slot_at}, d, r,p.id)),
           "DESTINATION_UNAVAILABLE",
         );
         hold = iso(min(this.now() + hours(24), time(p.slot_at) - hours(4)));
@@ -743,10 +799,11 @@ export class Market {
         [pid, status, iso(this.now()), hold],
       );
       await this.event(q, a.id, status, pid);
+      await this.proposalEvent(q,pid,"OFFERED",status,a.id,decision);
       await this.notify(
         q,
         c.advertiser_id,
-        "Proposta " + pid + " " + status,
+        "Campanha " + c.title + ": atualização de distribuição. Consulte o resumo.",
         "DECISION",
       );
       return { status, holdUntil: hold };
@@ -762,7 +819,7 @@ export class Market {
       );
       const held = await all(
         q,
-        "SELECT p.id,p.gross_cents,p.members,p.hold_until,d.name FROM proposals p JOIN destinations d ON d.id=p.destination_id WHERE p.campaign_id=$1 AND p.status='HELD' AND p.hold_until>$2 AND d.state='ACTIVE' AND d.consent_revision=p.consent_revision ORDER BY p.id",
+        "SELECT p.id,p.gross_cents,p.members,p.hold_until,p.slot_at,d.name FROM proposals p JOIN destinations d ON d.id=p.destination_id WHERE p.campaign_id=$1 AND p.status='HELD' AND p.hold_until>$2 AND d.state='ACTIVE' AND d.consent_revision=p.consent_revision ORDER BY p.id",
         [cid, iso(this.now() + hours(0.75))],
       );
       requireThat(held.length, "NO_ACTIVE_HOLDS");
@@ -771,6 +828,7 @@ export class Market {
         coverage >= Math.ceil(c.desired_audience * 0.8),
         "COVERAGE_BELOW_MINIMUM",
       );
+      requireThat(sufficientCoverage(await occurrences(q,c as {id:string;scheduled_at:string;budget_cents:number}),held,c.desired_audience),"RECURRENCE_COVERAGE_BELOW_MINIMUM");
       const price = held.reduce((n, p) => n + p.gross_cents, 0);
       requireThat(price <= c.budget_cents, "BUDGET_EXCEEDED");
       const until = iso(
@@ -807,7 +865,7 @@ export class Market {
   async allocateUpfront(){
     this.dev();
     await this.db.tx(async q=>{
-      const rows=await all(q,"SELECT p.*,c.status AS campaign_status,c.scheduled_at,c.desired_audience FROM payments p JOIN campaigns c ON c.id=p.campaign_id WHERE p.upfront AND p.status='PAID' AND p.unallocated_cents>0");
+      const rows=await all(q,"SELECT p.*,c.status AS campaign_status,c.scheduled_at,c.desired_audience,c.budget_cents FROM payments p JOIN campaigns c ON c.id=p.campaign_id WHERE p.upfront AND p.status='PAID' AND p.unallocated_cents>0");
       for(const p of rows){
         const cutoff=time(p.scheduled_at)<=this.now()+hours(4);
         if(!cutoff&&p.campaign_status!=="WAIT_ADMIN")continue;
@@ -815,7 +873,7 @@ export class Market {
         if(!cutoff&&offered.n)continue;
         const held=await all(q,"SELECT p.* FROM proposals p JOIN destinations d ON d.id=p.destination_id WHERE p.campaign_id=$1 AND p.status='HELD' AND p.hold_until>$2 AND d.state='ACTIVE' AND d.consent_revision=p.consent_revision",[p.campaign_id,iso(this.now())]);
         const cost=held.reduce((n,s)=>n+s.gross_cents,0),coverage=held.reduce((n,s)=>n+s.members,0);
-        if(!held.length||coverage<Math.ceil(p.desired_audience*.8)||cost>p.unallocated_cents){
+        if(!held.length||coverage<Math.ceil(p.desired_audience*.8)||cost>p.unallocated_cents||!sufficientCoverage(await occurrences(q,{id:p.campaign_id,scheduled_at:p.scheduled_at,budget_cents:p.budget_cents}),held,p.desired_audience)){
           if(!cutoff)continue;
           await q.query("UPDATE payments SET status='LATE_PAYMENT_REFUND_REQUIRED',unallocated_cents=0,unused_refund_cents=amount_cents WHERE id=$1",[p.id]);
           await q.query("UPDATE campaigns SET status='REFUND_REVIEW' WHERE id=$1",[p.campaign_id]);
@@ -823,7 +881,7 @@ export class Market {
         }
         for(const s of held){
           await q.query("UPDATE proposals SET status='BOOKED' WHERE id=$1",[s.id]);
-          await q.query("INSERT INTO deliveries(id,proposal_id,status,publish_at) VALUES($1,$2,'SCHEDULED',$3)",[id(),s.id,s.slot_at]);
+          await this.scheduleDelivery(q,s.id,s.slot_at);
           await this.ledger(q,s.id,"SANDBOX_CASH",s.gross_cents,"paid:cash");
           await this.ledger(q,s.id,"CAMPAIGN_LIABILITY",-s.gross_cents,"paid:liability");
         }
@@ -989,10 +1047,7 @@ export class Market {
         await q.query("UPDATE proposals SET status='BOOKED' WHERE id=$1", [
           s.id,
         ]);
-        await q.query(
-          "INSERT INTO deliveries(id,proposal_id,status,publish_at) VALUES($1,$2,'SCHEDULED',$3)",
-          [id(), s.id, s.slot_at],
-        );
+        await this.scheduleDelivery(q,s.id,s.slot_at);
         await this.ledger(q, s.id, "SANDBOX_CASH", s.gross_cents, "paid:cash");
         await this.ledger(
           q,
@@ -1050,10 +1105,12 @@ export class Market {
     await this.allocateUpfront();
     return this.db.tx(async (q) => {
       const now = iso(this.now());
-      await q.query(
-        "UPDATE proposals SET status='EXPIRED' WHERE (status='OFFERED' AND expires_at<=$1) OR (status='HELD' AND hold_until<=$1)",
-        [now],
-      );
+      const expiring=await all(q,"SELECT id,status FROM proposals WHERE (status='OFFERED' AND (expires_at<=$1 OR approval_deadline<=$1 OR slot_at<=$2)) OR (status='HELD' AND hold_until<=$1)",[now,iso(this.now()+hours(6))]);
+      for(const p of expiring){
+        await q.query("UPDATE proposals SET status='EXPIRED',expired_at=$2 WHERE id=$1",[p.id,now]);
+        await this.proposalEvent(q,p.id,p.status,"EXPIRED",null,"DEADLINE");
+        await this.event(q,null,"PROPOSAL_EXPIRED",p.id);
+      }
       await q.query(
         "UPDATE payments SET status='EXPIRED' WHERE status='PENDING' AND expires_at<=$1",
         [now],
@@ -1313,9 +1370,10 @@ export class Market {
   }
   async report(a: Actor, cid: string) {
     const c = await this.campaign(this.db, a, cid);
+    const creative = await one(this.db,"SELECT content,revision,approved_at FROM creatives WHERE campaign_id=$1 ORDER BY (id=$2) DESC NULLS LAST,revision DESC LIMIT 1",[cid,c.approved_revision_id??null]);
     const placements = await all(
       this.db,
-      "SELECT p.id,p.status,p.members,p.gross_cents,p.slot_at,l.status AS delivery_status,l.evidence FROM proposals p LEFT JOIN deliveries l ON l.proposal_id=p.id WHERE p.campaign_id=$1",
+      "SELECT p.id,p.destination_id,p.status,p.members,p.gross_cents,p.slot_at,l.status AS delivery_status,l.evidence FROM proposals p LEFT JOIN deliveries l ON l.proposal_id=p.id WHERE p.campaign_id=$1",
       [cid],
     );
     const payment = await one(
@@ -1325,12 +1383,14 @@ export class Market {
     );
     return {
       campaign: c,
+      creative: creative?.content ?? null,
+      occurrences: (await occurrences(this.db,c as {id:string;scheduled_at:string;budget_cents:number})).map(s=>({scheduledAt:s.slot_at,budgetCents:s.budget_cents,publications:placements.filter(p=>time(p.slot_at)===time(s.slot_at)&&["PUBLISHED","SETTLED"].includes(p.status)).length})),
       placements,
       payment: payment ?? null,
       potentialAudience: placements
         .filter((p) => ["BOOKED", "PUBLISHED", "SETTLED"].includes(p.status))
         .reduce((n, p) => n + p.members, 0),
-      verifiedRealPublications: 0,
+      ...await campaignMetrics(this.db,cid),
       simulatedPublications: placements.filter(
         (p) => p.evidence?.mode === "SIMULATED",
       ).length,

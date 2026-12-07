@@ -1,0 +1,9 @@
+CREATE TABLE IF NOT EXISTS campaign_occurrences (
+ id text PRIMARY KEY, campaign_id text NOT NULL REFERENCES campaigns(id),
+ slot_at timestamptz NOT NULL, budget_cents integer NOT NULL CHECK(budget_cents>0),
+ UNIQUE(campaign_id,slot_at)
+);
+ALTER TABLE proposals ADD COLUMN IF NOT EXISTS occurrence_id text REFERENCES campaign_occurrences(id);
+ALTER TABLE proposals DROP CONSTRAINT IF EXISTS proposals_campaign_id_destination_id_revision_id_key;
+CREATE UNIQUE INDEX IF NOT EXISTS proposals_campaign_destination_revision_slot ON proposals(campaign_id,destination_id,revision_id,slot_at);
+CREATE INDEX IF NOT EXISTS campaigns_demand_idx ON campaigns(mode,category,scheduled_at);

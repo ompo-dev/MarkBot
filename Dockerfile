@@ -8,6 +8,7 @@ COPY packages packages
 COPY services services
 COPY scripts scripts
 RUN bun scripts/redact-signal-logs.ts
+RUN bun scripts/patch-whatsapp-status.ts
 RUN bun run build:web
 COPY tests tests
 COPY tsconfig.json ./

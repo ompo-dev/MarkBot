@@ -1,0 +1,24 @@
+import {test,expect} from 'bun:test';
+import {createMockDashboard,mockConnections} from '../apps/web/dashboard-mock';
+test('mock dashboard is isolated, consistent and supports safe repeatable decisions',async()=>{
+ const api=createMockDashboard(), other=createMockDashboard();
+ const path='/v1/admin/overview?connectionId='+mockConnections[0].id;
+ const before=await api(path), second=await api('/v1/admin/overview?connectionId='+mockConnections[1].id);
+ expect(before.groups.length).toBe(5);expect(second.groups.length).toBe(3);
+ expect(before.earningsSeries.reduce((n:number,p:any)=>n+p.cents,0)).toBe(before.groups.reduce((n:number,g:any)=>n+g.earnedCents,0));
+ const p=before.groups[0].pendingProposals[0];const command='/v1/proposals/'+p.id+'/approve';
+ await api(command,'POST');await api(command,'POST');const after=await api(path);
+ expect(after.earnings.pendingCents).toBe(before.earnings.pendingCents-p.admin_cents);
+ expect(after.groups[0].scheduledCents).toBe(before.groups[0].scheduledCents+p.admin_cents);
+ expect((await other(path)).earnings.pendingCents).toBe(before.earnings.pendingCents);
+ await expect(api('/v1/connector/whatsapp/self/test','POST')).rejects.toThrow();
+ const owner=await api('/v1/owner/overview');expect(owner.finance.gross).toBe(owner.finance.revenue+owner.finance.repasses);
+ expect(owner.series.reduce((n:number,p:any)=>n+p.cents,0)).toBe(owner.finance.revenue);
+ expect(owner.economics.pricing.version).toBe(2);
+ expect((await api('/v1/owner/campaigns/'+owner.recentCampaigns[0].id+'/trace')).placements.length).toBeGreaterThan(0);
+ expect((await api('/v1/advertiser/overview')).campaigns.length).toBe(9);
+ const advertiser=await api('/v1/advertiser/overview');
+ for(const g of [...before.groups,...second.groups])expect(JSON.stringify(advertiser)).not.toContain(g.name);
+ expect(advertiser.campaigns.every((c:any)=>c.preview?.text&&c.category&&c.scheduled_at&&!('placements' in c))).toBe(true);
+ expect(advertiser.campaigns.some((c:any)=>c.preview.presentation==='CAROUSEL'&&c.preview.media.length===3)).toBe(true);
+});

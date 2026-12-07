@@ -54,7 +54,7 @@ test("native CTA preview relays an interactive button with the original image",a
   expect(relayed).toHaveLength(1);const msg=relayed[0].interactiveMessage;expect(msg.header.hasMediaAttachment).toBe(true);expect(msg.header.imageMessage).toBeTruthy();expect(msg.body.text).toBe("Promoção especial!");expect(msg.nativeFlowMessage.buttons[0].name).toBe("cta_url");expect(JSON.parse(msg.nativeFlowMessage.buttons[0].buttonParamsJson)).toMatchObject({display_text:"Comprar agora",url:"https://instagram.com/loja"});
  }finally{await c.close();await rm(root,{recursive:true,force:true})}
 });
-async function until(fn:()=>boolean){for(let i=0;i<100;i++){if(fn())return;await delay()}throw new Error("State transition timed out")}
+async function until(fn:()=>boolean,timeoutMs=2000){const deadline=Date.now()+timeoutMs;while(Date.now()<deadline){if(fn())return;await delay()}throw new Error("State transition timed out")}
 test("QR, ownership, group consent, pause, encrypted resume and disconnect",async()=>{
  const root=await mkdtemp(join(tmpdir(),"markbot-connector-"));
  const a={id:randomUUID(),name:"Admin",role:"ADMIN" as const},b={...a,id:randomUUID()};
@@ -89,6 +89,12 @@ test("QR, ownership, group consent, pause, encrypted resume and disconnect",asyn
   expect(await store.load(a.id)).toBeNull();
   expect(service.status(a).status).toBe("IDLE");
  }finally{await service.close();await rm(root,{recursive:true,force:true})}
+});
+test("concurrent group reads share a request and keep the last valid snapshot on a transient error",async()=>{
+ const root=await mkdtemp(join(tmpdir(),"markbot-group-cache-"));const a={id:randomUUID(),name:"Admin",role:"ADMIN" as const};const ev=new EventEmitter();let calls=0,fail=false;
+ const socket={ev,user:{id:"123@s.whatsapp.net"},end(){},async groupFetchAllParticipating(){calls++;await delay();if(fail)throw Error('temporary failure');return {"a@g.us":{id:"a@g.us",subject:"Allowed",participants:[{id:"123@s.whatsapp.net",admin:"admin"}]}}}} as unknown as WASocket;
+ const c=new ConnectionService(new SessionStore(root),()=>socket,()=>true);
+ try{await c.start(a,{consent:true});ev.emit('connection.update',{connection:'open'});await until(()=>c.status(a).status==='CONNECTED');const results=await Promise.all([c.groups(a),c.groups(a),c.groups(a)]);expect(calls).toBe(1);expect(results.every(g=>g.length===1)).toBe(true);fail=true;ev.emit('groups.update',[]);await expect(c.groups(a)).rejects.toThrow('temporary failure');expect(c.cachedGroups(a).length).toBe(1);await expect(c.groups(a)).rejects.toThrow('temporary failure');expect(calls).toBe(2);expect(c.cachedGroups({...a,id:randomUUID()}).length).toBe(0);}finally{await c.close();await rm(root,{recursive:true,force:true})}
 });
 test("communities and linked subgroups are distinguished without reading messages",()=>{
  const g={id:"1@g.us",subject:"group",participants:[{id:"123@s.whatsapp.net",admin:"admin"}]} as GroupMetadata;
@@ -152,5 +158,86 @@ test("only fresh explicit self-chat commands are processed",async()=>{
  emit("999@s.whatsapp.net","MARKBOT AJUDA","other");emit("1@g.us","MARKBOT AJUDA","group");emit("123@s.whatsapp.net","minhas notas","private");emit("123@s.whatsapp.net","MARKBOT AJUDA","old",true,"append");emit("123@s.whatsapp.net","MARKBOT AJUDA","stale",true,"notify",300);emit("123@s.whatsapp.net","MARKBOT AJUDA","not-me",false);emit("888@lid","MARKBOT AJUDA","own");
  await delay();expect(received).toEqual(["own"]);await c.sendSelf(a,c.selfIdentity(a)!,"Test");expect(sent).toEqual(["123@s.whatsapp.net"]);
  }finally{await c.close();await rm(root,{recursive:true,force:true})}
+});
+test("multiple WhatsApp numbers can be linked, paused, resumed and disconnected independently",async()=>{
+ const root=await mkdtemp(join(tmpdir(),"markbot-multi-"));const a={id:randomUUID(),name:"Admin",role:"ADMIN" as const};
+ const sockets=[{ev:new EventEmitter(),user:{id:"5511999990001:1@s.whatsapp.net",name:"Num 1"},end(){},async logout(){}},{ev:new EventEmitter(),user:{id:"5511999990002:1@s.whatsapp.net",name:"Num 2"},end(){},async logout(){}}];
+ let idx=0;const c=new ConnectionService(new SessionStore(root),()=>sockets[idx++] as unknown as WASocket,()=>true);
+ try{
+  const s1=await c.start(a,{consent:true});sockets[0].ev.emit("connection.update",{connection:"open"});await until(()=>c.status(a,s1.id!).status==="CONNECTED");
+  const s2=await c.start(a,{consent:true});sockets[1].ev.emit("connection.update",{connection:"open"});await until(()=>c.status(a,s2.id!).status==="CONNECTED");
+  expect((await c.list(a)).length).toBe(2);
+  await c.pause(a,s1.id!);expect(c.status(a,s1.id!).status).toBe("PAUSED");expect(c.status(a,s2.id!).status).toBe("CONNECTED");
+  await c.disconnect(a,s1.id!);
+  const remaining=await c.list(a);
+  expect(remaining.length).toBe(1);expect(remaining[0].id).toBe(s2.id);expect(remaining[0].status).toBe("CONNECTED");
+ }finally{await c.close();await rm(root,{recursive:true,force:true})}
+});
+test("transient WhatsApp disconnects keep retrying beyond three attempts and recover",async()=>{
+ const root=await mkdtemp(join(tmpdir(),"markbot-reconnect-"));const a={id:randomUUID(),name:"Admin",role:"ADMIN" as const};
+ const sockets:{ev:EventEmitter;user:{id:string};end():void}[]=[];
+ const factory=()=>{const socket={ev:new EventEmitter(),user:{id:"5511999990001:1@s.whatsapp.net"},end(){}};sockets.push(socket);return socket as unknown as WASocket};
+ const c=new ConnectionService(new SessionStore(root),factory,()=>true,undefined,()=>5);
+ try{
+  await c.start(a,{consent:true});sockets[0].ev.emit("connection.update",{connection:"open"});await until(()=>c.status(a).status==="CONNECTED");
+  for(let retry=1;retry<=4;retry++){
+   sockets[sockets.length-1].ev.emit("connection.update",{connection:"close",lastDisconnect:{error:{output:{statusCode:408}}}});
+   await until(()=>sockets.length===retry+1,2000);
+   expect(c.status(a).status).toBe("RECONNECTING");
+  }
+  expect(c.status(a).status).toBe("RECONNECTING");
+  expect(c.status(a).reconnectAttempts).toBe(4);
+  expect(c.status(a).lastDisconnectCode).toBe(408);
+  sockets[4].ev.emit("connection.update",{connection:"open"});await until(()=>c.status(a).status==="CONNECTED");
+  expect(c.status(a).reconnectAttempts).toBe(0);
+ }finally{await c.close();await rm(root,{recursive:true,force:true})}
+});
+test("a reconnect socket that never opens is timed out and retried",async()=>{
+ const root=await mkdtemp(join(tmpdir(),"markbot-reconnect-timeout-"));const a={id:randomUUID(),name:"Admin",role:"ADMIN" as const};
+ const sockets:{ev:EventEmitter;user:{id:string};end():void}[]=[];
+ const factory=()=>{const socket={ev:new EventEmitter(),user:{id:"5511999990001:1@s.whatsapp.net"},end(){}};sockets.push(socket);return socket as unknown as WASocket};
+ const c=new ConnectionService(new SessionStore(root),factory,()=>true,undefined,()=>5,250);
+ try{
+  await c.start(a,{consent:true});sockets[0].ev.emit("connection.update",{connection:"open"});await until(()=>c.status(a).status==="CONNECTED");
+  sockets[0].ev.emit("connection.update",{connection:"close",lastDisconnect:{error:{output:{statusCode:408}}}});
+  await until(()=>sockets.length===2);expect(c.status(a).status).toBe("RECONNECTING");
+  await until(()=>sockets.length===3);expect(sockets[1].end).toBeDefined();
+  sockets[2].ev.emit("connection.update",{connection:"open"});await until(()=>c.status(a).status==="CONNECTED");
+ }finally{await c.close();await rm(root,{recursive:true,force:true})}
+});
+test("a saved session interrupted before opening retries instead of failing permanently",async()=>{
+ const root=await mkdtemp(join(tmpdir(),"markbot-resume-retry-"));const a={id:randomUUID(),name:"Admin",role:"ADMIN" as const};
+ const sockets:{ev:EventEmitter;user:{id:string};end():void}[]=[];
+ const factory=()=>{const socket={ev:new EventEmitter(),user:{id:"5511999990001:1@s.whatsapp.net"},end(){}};sockets.push(socket);return socket as unknown as WASocket};
+ const c=new ConnectionService(new SessionStore(root),factory,()=>true,undefined,()=>5,250);
+ try{
+  const first=await c.start(a,{consent:true});sockets[0].ev.emit("connection.update",{connection:"open"});await until(()=>c.status(a).status==="CONNECTED");
+  await c.pause(a,first.id!);await c.start(a,{consent:true,resume:true,connectionId:first.id!});
+  sockets[1].ev.emit("connection.update",{connection:"close",lastDisconnect:{error:{output:{statusCode:408}}}});
+  await until(()=>sockets.length===3);expect(c.status(a).status).toBe("RECONNECTING");
+  sockets[2].ev.emit("connection.update",{connection:"open"});await until(()=>c.status(a).status==="CONNECTED");
+  expect(c.status(a).reconnectAttempts).toBe(0);
+ }finally{await c.close();await rm(root,{recursive:true,force:true})}
+});
+test("first-time WhatsApp pairing survives 515 with the same credentials and persists only after open",async()=>{
+ const root=await mkdtemp(join(tmpdir(),"markbot-pair-515-"));const a={id:randomUUID(),name:"Admin",role:"ADMIN" as const};
+ const store=new SessionStore(root),sockets:any[]=[],authStates:any[]=[];
+ const c=new ConnectionService(store,auth=>{authStates.push(auth);const socket={ev:new EventEmitter(),user:{id:"5511999990001:1@s.whatsapp.net"},end(){}};sockets.push(socket);return socket as unknown as WASocket},()=>true,undefined,()=>5,250);
+ try{
+  const initial=await c.start(a,{consent:true});const first=sockets[0];
+  first.ev.emit("connection.update",{qr:"test-qr"});expect(c.status(a,initial.id!).qrAvailable).toBe(true);
+  first.ev.emit("creds.update",{me:{id:"5511999990001:1@s.whatsapp.net",name:"Admin"},registered:true});
+  first.ev.emit("connection.update",{isNewLogin:true});
+  first.ev.emit("connection.update",{connection:"close",lastDisconnect:{error:{output:{statusCode:515}}}});
+  await until(()=>sockets.length===2);expect(c.status(a,initial.id!).status).toBe("RECONNECTING");expect(c.status(a,initial.id!).pairing).toBe(true);expect(c.status(a,initial.id!).qrAvailable).toBe(false);
+  expect(authStates[1]).toBe(authStates[0]);expect(authStates[1].creds.me.id).toBe("5511999990001:1@s.whatsapp.net");expect(await store.load(a.id)).toBeNull();
+  sockets[1].ev.emit("connection.update",{connection:"open"});await until(()=>c.status(a,initial.id!).status==="CONNECTED");
+  expect(c.status(a,initial.id!).pairing).toBe(false);expect((await store.load(a.id))?.creds.me?.id).toBe("5511999990001:1@s.whatsapp.net");
+ }finally{await c.close();await rm(root,{recursive:true,force:true})}
+});
+test("515 without paired credentials cannot manufacture an authenticated session",async()=>{
+ const root=await mkdtemp(join(tmpdir(),"markbot-pair-unverified-"));const a={id:randomUUID(),name:"Admin",role:"ADMIN" as const};const ev=new EventEmitter();let attempts=0;
+ const c=new ConnectionService(new SessionStore(root),()=>{attempts++;return {ev,end(){}} as unknown as WASocket},()=>true);
+ try{await c.start(a,{consent:true});ev.emit("connection.update",{connection:"close",lastDisconnect:{error:{output:{statusCode:515}}}});await until(()=>c.status(a).status==="FAILED");expect(attempts).toBe(1);expect(c.status(a).pairing).toBe(false);}finally{await c.close();await rm(root,{recursive:true,force:true})}
 });
 

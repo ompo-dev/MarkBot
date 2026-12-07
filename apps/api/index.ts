@@ -5,7 +5,7 @@ import { openDb, one, all } from "../../packages/db";
 import { Market, type Actor } from "../../packages/campaigns/market";
 import { DomainError, requireThat, hash, Category, Geo, Rules } from "../../packages/domain";
 import { Chat } from "../../packages/conversations/chat";
-import { upload, download } from "../../packages/campaigns/media";
+import { upload, download, readOwnedMedia } from "../../packages/campaigns/media";
 import { MetaDM, metaConfig } from "../../services/whatsapp-dm/meta";
 import { AbacateSandbox } from "../../packages/billing/abacate";
 import { ConnectionService } from "../../services/whatsapp-connector/connection-service";
@@ -16,6 +16,12 @@ import { WorkerLease } from "../../packages/db/redis";
 import {ReadSide} from "../../packages/db/read-side";
 import {Jobs} from "../../packages/jobs";
 import { randomUUID } from "node:crypto";
+import {canViewRemote} from "../../services/remote-view";
+import {CommandBus} from "../../packages/domain/command-bus";
+import {isOwner} from "../../services/owner-access";
+import {completeLedgerDays} from "../../services/financial-series";
+import {campaignPublic,reportPublic,quotePublic,distributionPublic} from "../../services/advertiser-privacy";
+import {clickRedirect,recordConversion} from "../../services/campaign-metrics";
 const sid = z.string().uuid();
 const text = z.string().min(1).max(500);
 export function buildApp(m: Market, connector = new ConnectionService(undefined,undefined,undefined,new DestinationStore(m.db)), lease?: WorkerLease, selfChat = new SelfChat(m,connector), reads?:ReadSide,jobs?:Jobs) {
@@ -24,6 +30,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
   const chat = new Chat(m);
   const abacate = new AbacateSandbox(m);
   const publicationLab = new PublicationLab(m,connector);
+  const commands=new CommandBus(m.db);
   const localHost = (request: Request) => {
     const host = request.headers.get("host") ?? "";
     const origin = request.headers.get("origin");
@@ -41,6 +48,21 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       ?.match(/^Bearer ([a-f0-9]{64})$/)?.[1] ?? (localHost(request) ? cookieToken(request) : undefined);
     requireThat(token, "UNAUTHORIZED", 401);
     return m.actor(token);
+  };
+  // Only the two dashboard queries may use the private, read-only preview identity.
+  const remoteActor=async(request:Request):Promise<Actor>=>{
+    const config={host:process.env.MARKBOT_REMOTE_HOST,login:process.env.MARKBOT_REMOTE_VIEWER,adminId:process.env.MARKBOT_REMOTE_ADMIN_ID};
+    requireThat(request.method==='GET'&&canViewRemote(request.headers,config),'REMOTE_VIEW_FORBIDDEN',403);
+    const actor=await one(m.db,"SELECT id,name,role FROM users WHERE id=$1 AND active=true AND role='ADMIN'",[config.adminId]);
+    requireThat(actor,'REMOTE_VIEW_UNAVAILABLE',403);return actor as Actor;
+  };
+  const overviewActor=(request:Request)=>process.env.MARKBOT_REMOTE_HOST&&request.headers.get('host')===process.env.MARKBOT_REMOTE_HOST?remoteActor(request):auth(request);
+  const owner=(a:Actor)=>isOwner(a,process.env.MARKBOT_OWNER_ID);
+  const command=async<T>(request:Request,payload:unknown,execute:(actor:Actor)=>Promise<T>):Promise<T>=>{
+    const actor=await auth(request);
+    const key=request.headers.get('idempotency-key');
+    if(key===null)return execute(actor); // compatibility for existing API clients
+    return commands.dispatch(actor.id,key,{name:`${request.method} ${new URL(request.url).pathname}`,payload,execute:()=>execute(actor)});
   };
   const app = new Elysia()
     .onRequest(({request})=>{if(new URL(request.url).pathname.startsWith("/v1/")){if(["GET","HEAD"].includes(request.method))workload.queries++;else workload.commands++;}})
@@ -118,6 +140,49 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       };
     })
     .get("/v1/me", ({ request }) => auth(request))
+    .get('/v1/dashboard/capabilities',async({request})=>({owner:owner(await overviewActor(request))}))
+    .get('/v1/owner/overview',async({request})=>{
+      const a=await overviewActor(request);requireThat(owner(a),'OWNER_REQUIRED',403);
+      const [accounts,campaigns,proposals,destinations,finance,series,pricing,versions,revocations,recentCampaigns]=await Promise.all([
+        all(m.db,"SELECT role,COUNT(*)::int AS count FROM users WHERE active=true GROUP BY role"),
+        all(m.db,"SELECT status,COUNT(*)::int AS count FROM campaigns GROUP BY status"),
+        all(m.db,"SELECT status,COUNT(*)::int AS count FROM proposals GROUP BY status"),
+        one(m.db,"SELECT COUNT(*)::int AS total,COUNT(*) FILTER(WHERE state='ACTIVE')::int AS active FROM destinations"),
+        one(m.db,"SELECT COALESCE(SUM(p.gross_cents),0)::bigint AS gross,COALESCE(SUM(p.platform_cents),0)::bigint AS revenue,COALESCE(SUM(p.admin_cents),0)::bigint AS repasses,COALESCE(SUM(p.costs_cents),0)::bigint AS costs FROM proposals p WHERE p.status='SETTLED'"),
+        all(m.db,"SELECT to_char(created_at AT TIME ZONE 'America/Sao_Paulo','YYYY-MM-DD') AS day,(-SUM(amount_cents))::bigint AS cents FROM ledger WHERE account='PLATFORM_REVENUE' AND created_at>=now()-interval '30 days' GROUP BY 1 ORDER BY 1"),
+        m.pricingConfig(m.db),
+        all(m.db,"SELECT pricing_version AS version,count(*)::int AS count,COALESCE(sum(gross_cents),0)::bigint AS gross,COALESCE(sum(platform_cents-costs_cents),0)::bigint AS contribution FROM proposals WHERE status IN ('BOOKED','PUBLISHED','SETTLED') GROUP BY pricing_version ORDER BY pricing_version"),
+        all(m.db,"SELECT revoke_state AS state,count(*)::int AS count FROM approval_message_refs GROUP BY revoke_state"),
+        all(m.db,"SELECT id,title,status,pricing_version,budget_cents,created_at FROM campaigns ORDER BY created_at DESC LIMIT 30")
+      ]);
+      return {accounts,campaigns,proposals,destinations,finance,series:completeLedgerDays(series.map(r=>({day:r.day,cents:Number(r.cents)}))),economics:{pricing,versions,revocations},recentCampaigns,sandbox:true};
+    })
+    .get("/v1/owner/campaigns/:id/trace",async({request,params})=>{
+      const a=await overviewActor(request);requireThat(owner(a),"OWNER_REQUIRED",403);
+      const cid=sid.parse(params.id);
+      const c=await one(m.db,"SELECT id,advertiser_id,title,status,pricing_version,budget_cents,scheduled_at,created_at FROM campaigns WHERE id=$1",[cid]);requireThat(c,"NOT_FOUND",404);
+      const [placements,events,messages,deliveries,ledger,windows]=await Promise.all([
+        all(m.db,"SELECT p.id,p.destination_id,d.name AS destination_name,p.admin_id,p.revision_id,p.rules_id,p.connection_id,p.slot_at,p.members,p.status,p.expires_at,p.approval_deadline,p.expired_at,p.decision_at,p.gross_cents,p.admin_cents,p.platform_cents,p.costs_cents,p.pricing_version,p.pricing_snapshot FROM proposals p JOIN destinations d ON d.id=p.destination_id WHERE p.campaign_id=$1 ORDER BY p.created_at DESC LIMIT 500",[cid]),
+        all(m.db,"SELECT e.id,e.proposal_id,e.actor_id,e.previous_status,e.next_status,e.reason,e.occurred_at FROM proposal_events e JOIN proposals p ON p.id=e.proposal_id WHERE p.campaign_id=$1 ORDER BY e.occurred_at DESC LIMIT 1000",[cid]),
+        all(m.db,"SELECT m.id,m.proposal_id,m.kind,m.sent_at,m.revoke_state,m.revoke_attempt_at,m.revoke_submitted_at FROM approval_message_refs m JOIN proposals p ON p.id=m.proposal_id WHERE p.campaign_id=$1 ORDER BY m.sent_at DESC LIMIT 500",[cid]),
+        all(m.db,"SELECT l.id,l.proposal_id,l.status,l.publish_at,e.kind,e.occurred_at FROM deliveries l JOIN proposals p ON p.id=l.proposal_id LEFT JOIN delivery_events e ON e.delivery_id=l.id WHERE p.campaign_id=$1 ORDER BY e.occurred_at DESC NULLS LAST LIMIT 1000",[cid]),
+        all(m.db,"SELECT l.account,SUM(l.amount_cents)::bigint AS cents,count(*)::int AS count FROM ledger l JOIN proposals p ON p.id=l.proposal_id WHERE p.campaign_id=$1 GROUP BY l.account",[cid]),
+        all(m.db,"SELECT id,starts_at,ends_at,timezone FROM campaign_windows WHERE campaign_id=$1 ORDER BY starts_at",[cid])
+      ]);
+      return {campaign:c,placements,events,messages,deliveries,ledger,windows,limits:{placements:500,events:1000,messages:500,deliveries:1000},sandbox:true};
+    })
+    .get("/v1/remote/preview",async({request})=>{
+      const a=await remoteActor(request);
+      const safe=(s:ReturnType<ConnectionService['status']>)=>({id:s.id,status:s.status,enabled:s.enabled,saved:s.saved,accountName:s.accountName,maskedNumber:s.maskedNumber,qrAvailable:false,code:null,error:s.error});
+      return {...safe(connector.status(a)),connections:(await connector.list(a)).map(safe),readOnly:true};
+    })
+    .post("/v1/local/session", async ({request}) => {
+      requireThat(localHost(request) && request.headers.get("x-markbot-onboarding") === "1", "LOCAL_QR_DISABLED", 403);
+      let token=cookieToken(request);
+      if(token){try{await m.actor(token);}catch{token=undefined;}}
+      if(!token){const u=await m.createUser("Administrador WhatsApp local","ADMIN");token=u.token;}
+      return new Response(JSON.stringify({ok:true}),{headers:{"Content-Type":"application/json","Cache-Control":"no-store","Set-Cookie":"markbot_local="+token+"; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800"}});
+    })
     .post("/v1/local/qr", async ({request}) => {
       requireThat(localHost(request) && request.headers.get("x-markbot-onboarding") === "1", "LOCAL_QR_DISABLED", 403);
       let token = cookieToken(request);
@@ -131,7 +196,8 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       let state = connector.status(actor);
       if(!["WAITING","CONNECTED","RECONNECTING"].includes(state.status)){
         const resume = await connector.hasSaved(actor);
-        state = {...await connector.start(actor,{consent:true,resume}),enabled:true};
+        await connector.start(actor,{consent:true,resume});
+        state = connector.status(actor);
       }
       return new Response(JSON.stringify(state),{headers:{"Content-Type":"application/json","Cache-Control":"no-store","Set-Cookie":"markbot_local="+token+"; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800"}});
     })
@@ -141,22 +207,22 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       if(token){const actor = await m.actor(token);await connector.disconnect(actor);}
       return new Response(JSON.stringify({ok:true}),{headers:{"Content-Type":"application/json","Set-Cookie":"markbot_local=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"}});
     })
-    .get("/v1/connector/whatsapp", async ({request}) => connector.status(await auth(request)))
+    .get("/v1/connector/whatsapp", async ({request}) => {const actor=await auth(request);return {...connector.status(actor),saved:await connector.hasSaved(actor),connections:await connector.list(actor)};})
     .get("/v1/connector/whatsapp/self", async ({request}) => selfChat.status(await auth(request)))
     .get("/v1/connector/whatsapp/self/metrics", async ({request}) => selfChat.metrics(await auth(request)))
-    .post("/v1/connector/whatsapp/self/consent", async ({request,body}) => selfChat.consent(await auth(request),z.object({enabled:z.boolean()}).strict().parse(body).enabled))
-    .post("/v1/connector/whatsapp/self/test", async ({request}) => selfChat.test(await auth(request)))
-    .post("/v1/connector/whatsapp/self/rich-test", async ({request,body}) => {const b=z.object({format:z.enum(["BUTTONS","LIST","CTA","CAROUSEL"]),variant:z.enum(["NATIVE","CARD","TEXT"]).default("NATIVE")}).strict().parse(body);return selfChat.richTest(await auth(request),b.format,b.variant)})
-    .post("/v1/connector/whatsapp/self/native-consent", async ({request,body}) => selfChat.nativeConsent(await auth(request),z.object({enabled:z.boolean()}).strict().parse(body).enabled))
-    .post("/v1/connector/whatsapp/link", async ({request,body}) => connector.start(await auth(request),z.object({consent:z.literal(true),resume:z.boolean().optional(),phone:z.string().regex(/^\d{8,15}$/).optional()}).strict().parse(body)))
-    .get("/v1/connector/whatsapp/qr", async ({request}) => connector.qrImage(await auth(request)))
-    .get("/v1/connector/whatsapp/groups", async ({request}) => connector.groups(await auth(request)))
+    .post("/v1/connector/whatsapp/self/consent", async ({request,body}) => command(request,body,a=>selfChat.consent(a,z.object({enabled:z.boolean()}).strict().parse(body).enabled)))
+    .post("/v1/connector/whatsapp/self/test", async ({request}) => command(request,null,a=>selfChat.test(a)))
+    .post("/v1/connector/whatsapp/self/rich-test", async ({request,body}) => {const b=z.object({format:z.enum(["BUTTONS","LIST","CTA","CAROUSEL"]),variant:z.enum(["NATIVE","CARD","TEXT"]).default("NATIVE")}).strict().parse(body);return command(request,b,a=>selfChat.richTest(a,b.format,b.variant))})
+    .post("/v1/connector/whatsapp/self/native-consent", async ({request,body}) => command(request,body,a=>selfChat.nativeConsent(a,z.object({enabled:z.boolean()}).strict().parse(body).enabled)))
+    .post("/v1/connector/whatsapp/link", async ({request,body}) => command(request,body,async a=>{const result=await connector.start(a,z.object({consent:z.literal(true),resume:z.boolean().optional(),phone:z.string().regex(/^\d{8,15}$/).optional(),connectionId:z.string().min(1).max(64).optional()}).strict().parse(body));return {...result,code:null};}))
+    .get("/v1/connector/whatsapp/qr", async ({request,query}) => connector.qrImage(await auth(request),typeof query.connectionId==="string"?query.connectionId:undefined))
+    .get("/v1/connector/whatsapp/groups", async ({request,query}) => connector.groups(await auth(request),typeof query.connectionId==="string"?query.connectionId:undefined))
     .get("/v1/connector/whatsapp/lab-deliveries", async ({request}) => publicationLab.list(await auth(request)))
-    .post("/v1/connector/whatsapp/groups/:id/test", async ({request,params,body}) => {const b=z.object({requestId:sid,consent:z.literal(true)}).strict().parse(body);return publicationLab.send(await auth(request),sid.parse(params.id),b.requestId,b.consent)})
-    .post("/v1/connector/whatsapp/channels/discover", async ({request,body}) => connector.discoverChannel(await auth(request),z.object({invite:z.string().regex(/^[a-zA-Z0-9_-]{8,100}$/)}).strict().parse(body).invite))
-    .post("/v1/connector/whatsapp/groups/:id", async ({request,params}) => connector.select(await auth(request),sid.parse(params.id)))
-    .post("/v1/connector/whatsapp/groups/:id/inventory", async ({request,params,body}) => {
-      const a=await auth(request),g=await connector.selectedDestination(a,sid.parse(params.id));
+    .post("/v1/connector/whatsapp/groups/:id/test", async ({request,params,body}) => {const b=z.object({requestId:sid,consent:z.literal(true)}).strict().parse(body);return command(request,b,a=>publicationLab.send(a,sid.parse(params.id),b.requestId,b.consent))})
+    .post("/v1/connector/whatsapp/channels/discover", async ({request,body}) => command(request,body,a=>connector.discoverChannel(a,z.object({invite:z.string().regex(/^[a-zA-Z0-9_-]{8,100}$/)}).strict().parse(body).invite)))
+    .post("/v1/connector/whatsapp/groups/:id", async ({request,params}) => command(request,null,a=>connector.select(a,sid.parse(params.id))))
+    .post("/v1/connector/whatsapp/groups/:id/inventory", async ({request,params,body}) => command(request,body,async a=>{
+      const g=await connector.selectedDestination(a,sid.parse(params.id));
       const b=z.object({category:Category,geo:Geo,rules:Rules}).strict().parse(body);
       requireThat(g.members>0&&g.members<=100000&&g.kind!=="COMMUNITY","DESTINATION_UNAVAILABLE");
       const externalId="wa-sandbox:"+hash(g.id);
@@ -164,19 +230,19 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       if(existing){requireThat(existing.admin_id===a.id,"DUPLICATE_DESTINATION");return {id:existing.id,state:existing.state,mode:"SIMULATED",existing:true};}
       const c=await m.createConnection(a);
       return {...await m.createDestination(a,{name:g.name.slice(0,120),externalId,kind:g.kind,members:g.members,mode:"SIMULATED",connectionId:c.id,...b}),mode:"SIMULATED"};
-    })
-    .delete("/v1/connector/whatsapp/groups/:id", async ({request,params}) => connector.deselect(await auth(request),sid.parse(params.id)))
-    .post("/v1/connector/whatsapp/pause", async ({request}) => connector.pause(await auth(request)))
-    .post("/v1/connector/whatsapp/disconnect", async ({request}) => connector.disconnect(await auth(request)))
-    .post("/v1/connector/whatsapp/cancel", async ({request}) => connector.cancel(await auth(request)))
-    .post("/v1/chat", async ({ request, body }) => ({
+    }))
+    .delete("/v1/connector/whatsapp/groups/:id", async ({request,params}) => command(request,null,a=>connector.deselect(a,sid.parse(params.id))))
+    .post("/v1/connector/whatsapp/pause", async ({request,body}) => command(request,body,a=>connector.pause(a,z.object({connectionId:z.string().min(1).max(64).optional()}).strict().optional().parse(body)?.connectionId)))
+    .post("/v1/connector/whatsapp/disconnect", async ({request,body}) => command(request,body,a=>connector.disconnect(a,z.object({connectionId:z.string().min(1).max(64).optional()}).strict().optional().parse(body)?.connectionId)))
+    .post("/v1/connector/whatsapp/cancel", async ({request,body}) => command(request,body,a=>connector.cancel(a,z.object({connectionId:z.string().min(1).max(64).optional()}).strict().optional().parse(body)?.connectionId)))
+    .post("/v1/chat", async ({ request, body }) => command(request,body,async a=>({
       reply: await chat.receive(
-        await auth(request),
+        a,
         z.object({ message: z.string().min(1).max(4000) }).parse(body).message,
       ),
       simulated: true,
-    }))
-    .post("/v1/chat/media", async ({ request, body }) => {
+    })))
+    .post("/v1/chat/media", async ({ request, body }) => command(request,body,async a=>{
       const b = z
         .object({
           ref: z.string().regex(/^[a-f0-9]{64}$/),
@@ -186,18 +252,18 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
         .parse(body);
       return {
         reply: await chat.receiveMedia(
-          await auth(request),
+          a,
           { ref: b.ref, kind: b.kind },
           b.caption,
         ),
         simulated: true,
       };
-    })
+    }))
     .get("/v1/notifications", async ({ request }) =>
       query(async model=>model.notifications(await auth(request))),
     )
     .post("/v1/notifications/:id/ack", async ({ request, params }) =>
-      m.ack(await auth(request), sid.parse(params.id)),
+      command(request,null,a=>m.ack(a,sid.parse(params.id))),
     )
     .post("/v1/media", async ({ request, body }) =>
       upload(
@@ -209,19 +275,35 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
     .get("/v1/media/:ref", async ({ request, params }) =>
       download(m, await auth(request), params.ref),
     )
+    .get("/v1/dashboard/creative-media/:scope/:id/:ref",async({request,params})=>{
+      const a=await overviewActor(request), key=sid.parse(params.id);
+      let row:any;
+      if(params.scope==="proposal"){
+        m.role(a,"ADMIN");
+        row=await one(m.db,"SELECT c.advertiser_id,r.content FROM proposals p JOIN campaigns c ON c.id=p.campaign_id JOIN creatives r ON r.id=p.revision_id WHERE p.id=$1 AND p.admin_id=$2",[key,a.id]);
+      }else if(params.scope==="campaign"){
+        let aid=a.id;
+        if(a.role==="ADMIN"){const p=await one(m.db,"SELECT advertiser_id FROM ai_advertiser_profiles WHERE admin_id=$1",[a.id]);requireThat(p,"NOT_FOUND",404);aid=p.advertiser_id;}else m.role(a,"ADVERTISER");
+        row=await one(m.db,"SELECT c.advertiser_id,r.content FROM campaigns c JOIN LATERAL (SELECT content FROM creatives WHERE campaign_id=c.id ORDER BY (id=c.approved_revision_id) DESC NULLS LAST,revision DESC LIMIT 1) r ON true WHERE c.id=$1 AND c.advertiser_id=$2",[key,aid]);
+      }else requireThat(false,"NOT_FOUND",404);
+      const attachment=row?.content?.media?.find((x:any)=>x.ref===params.ref);
+      requireThat(attachment,"NOT_FOUND",404);
+      const media=await readOwnedMedia(m,row.advertiser_id,params.ref,attachment.kind);
+      return new Response(new Uint8Array(media.bytes),{headers:{"Content-Type":media.mime,"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
+    })
     .get("/v1/campaigns", async ({ request }) =>
-      query(async model=>model.listCampaigns(await auth(request))),
+      query(async model=>(await model.listCampaigns(await auth(request))).map(campaignPublic)),
     )
     .post("/v1/campaigns", async ({ request, body }) =>
-      m.createCampaign(await auth(request), body),
+      command(request,body,a=>m.createCampaign(a,body)),
     )
     .post(
       "/v1/campaigns/:id/creative-revisions",
       async ({ request, body, params }) =>
-        m.addCreative(await auth(request), sid.parse(params.id), body),
+        command(request,body,a=>m.addCreative(a,sid.parse(params.id),body)),
     )
     .post("/v1/campaigns/:id/preview", async ({ request, params }) =>
-      m.preview(await auth(request), sid.parse(params.id)),
+      command(request,null,a=>m.preview(a,sid.parse(params.id))),
     )
     .post(
       "/v1/campaigns/:id/approve-creative",
@@ -229,97 +311,236 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
         const b = z
           .object({ revisionId: sid, hash: z.string().length(64) })
           .parse(body);
-        return m.approveCreative(
-          await auth(request),
+        return command(request,b,a=>m.approveCreative(
+          a,
           sid.parse(params.id),
           b.revisionId,
           b.hash,
-        );
+        ));
       },
     )
     .post("/v1/campaigns/:id/match", async ({ request, params }) =>
-      m.match(await auth(request), sid.parse(params.id)),
+      command(request,null,a=>m.match(a,sid.parse(params.id))),
     )
     .get("/v1/campaigns/:id/quote", async ({ request, params }) =>
-      m.getQuote(await auth(request), sid.parse(params.id)),
+      quotePublic(await m.getQuote(await auth(request), sid.parse(params.id))),
     )
     .post("/v1/campaigns/:id/accept-quote", async ({ request, params, body }) =>
-      m.checkout(
-        await auth(request),
+      command(request,body,a=>m.checkout(
+        a,
         sid.parse(params.id),
         z.object({ hash: z.string().length(64) }).parse(body).hash,
-      ),
+      )),
     )
     .post("/v1/campaigns/:id/checkout", async ({ request, params, body }) =>
-      m.checkout(
-        await auth(request),
+      command(request,body,a=>m.checkout(
+        a,
         sid.parse(params.id),
         z.object({ hash: z.string().length(64) }).parse(body).hash,
-      ),
+      )),
     )
     .get("/v1/campaigns/:id/report", async ({ request, params }) =>
-      query(async model=>model.report(await auth(request), sid.parse(params.id))),
+      query(async model=>reportPublic(await model.report(await auth(request), sid.parse(params.id)))),
     )
     .post("/v1/campaigns/:id/disputes", async ({ request, params, body }) =>
-      m.dispute(
-        await auth(request),
+      command(request,body,a=>m.dispute(
+        a,
         sid.parse(params.id),
         z.object({ proposalId: sid }).parse(body).proposalId,
-      ),
+      )),
     )
     .get("/v1/admin/destinations", async ({ request }) =>
       query(async model=>model.listDestinations(await auth(request))),
     )
     .post("/v1/admin/destinations", async ({ request, body }) =>
-      m.createDestination(await auth(request), body),
+      command(request,body,a=>m.createDestination(a,body)),
     )
     .put(
       "/v1/admin/destinations/:id/rules",
       async ({ request, params, body }) =>
-        m.updateRules(await auth(request), sid.parse(params.id), body),
+        command(request,body,a=>m.updateRules(a,sid.parse(params.id),body)),
     )
     .post("/v1/admin/destinations/:id/pause", async ({ request, params }) =>
-      m.pauseDestination(await auth(request), sid.parse(params.id)),
+      command(request,null,a=>m.pauseDestination(a,sid.parse(params.id))),
     )
     .post("/v1/admin/destinations/:id/revoke", async ({ request, params }) =>
-      m.pauseDestination(await auth(request), sid.parse(params.id), true),
+      command(request,null,a=>m.pauseDestination(a,sid.parse(params.id),true)),
     )
     .get("/v1/admin/connections", async ({ request }) =>
       query(async model=>model.connections(await auth(request))),
     )
     .post("/v1/admin/connections/pairing-intents", async ({ request }) =>
-      m.createConnection(await auth(request)),
+      command(request,null,a=>m.createConnection(a)),
     )
     .post("/v1/admin/connections/:id/disconnect", async ({ request, params }) =>
-      m.revokeConnection(await auth(request), sid.parse(params.id)),
+      command(request,null,a=>m.revokeConnection(a,sid.parse(params.id))),
     )
     .get("/v1/proposals", async ({ request }) =>
       query(async model=>model.proposals(await auth(request))),
     )
     .post("/v1/proposals/:id/approve", async ({ request, params }) =>
-      m.decide(await auth(request), sid.parse(params.id), "APPROVE"),
+      command(request,null,a=>m.decide(a,sid.parse(params.id),"APPROVE")),
     )
     .post("/v1/proposals/:id/reject", async ({ request, params }) =>
-      m.decide(await auth(request), sid.parse(params.id), "REJECT"),
+      command(request,null,a=>m.decide(a,sid.parse(params.id),"REJECT")),
     )
     .post("/v1/proposals/:id/request-changes", async ({ request, params }) =>
-      m.decide(await auth(request), sid.parse(params.id), "CHANGE"),
+      command(request,null,a=>m.decide(a,sid.parse(params.id),"CHANGE")),
     )
     .post("/v1/proposals/:id/evidence", async ({ request, params, body }) =>
-      m.evidence(
-        await auth(request),
+      command(request,body,a=>m.evidence(
+        a,
         sid.parse(params.id),
         z.object({ reference: text }).parse(body).reference,
-      ),
+      )),
     )
     .get("/v1/admin/earnings", async ({ request }) =>
       query(async model=>model.earnings(await auth(request))),
     )
+    .get("/v1/admin/overview", async ({ request, query: q }) => {
+      const a = await overviewActor(request);
+      m.role(a, "ADMIN");
+      const cid = typeof q.connectionId === "string" && q.connectionId ? q.connectionId : undefined;
+      const [earnings, destinations, proposals, connections] = await Promise.all([
+        m.earnings(a),
+        m.listDestinations(a),
+        m.proposals(a),
+        connector.list(a),
+      ]);
+      const idHash = cid ? connector.identityHash(a, cid) : null;
+      if(cid)requireThat(connections.some(c=>c.id===cid),'CONNECTION_NOT_FOUND',404);
+      const connRows = cid&&!idHash?[]:idHash
+        ? await all(m.db, "SELECT destination_key, external_id, name, members, kind FROM connector_destinations WHERE admin_id=$1 AND identity_hash=$2 ORDER BY selected_at DESC", [a.id, idHash])
+        : await all(m.db, "SELECT destination_key, external_id, name, members, kind, identity_hash FROM connector_destinations WHERE admin_id=$1 ORDER BY selected_at DESC", [a.id]);
+      let liveGroups: { key: string; name: string; members: number; kind: string; selected: boolean; publishable: boolean }[] = [];
+      let groupReadError:string|null=null;
+      if (cid) {
+        const target = connections.find((c) => c.id === cid);
+        if (target?.status === "CONNECTED") {
+          try { liveGroups = await connector.groups(a, cid); } catch (error) {
+            const e=error as {name?:string;code?:string;output?:{statusCode?:number};data?:unknown;message?:string};
+            console.warn('WhatsApp group query failed',JSON.stringify({connectionId:cid,name:e?.name,code:e?.code,status:e?.output?.statusCode,serverCode:typeof e?.data==='number'?e.data:undefined,kind:e?.message?.includes('missing group id')?'MISSING_GROUP_ID':e?.message?.includes('missing <group>')?'MISSING_GROUP_NODE':e?.message?.includes('Cannot read properties')?'INVALID_METADATA':undefined}));
+            liveGroups=connector.cachedGroups(a,cid);
+            groupReadError=liveGroups.length?'Sincronização temporariamente indisponível. Exibindo a última lista de grupos recebida.':connRows.length?'Sincronização temporariamente indisponível. Exibindo os grupos já cadastrados.':'Não foi possível consultar os grupos agora. A lista será atualizada automaticamente.';
+          }
+        }
+      }
+      const byExtId = new Map<string, any>();
+      for (const d of destinations) byExtId.set(d.external_id, d);
+      const proposalsByDest = new Map<string, any[]>();
+      for (const p of proposals) {
+        const list = proposalsByDest.get(p.destination_id) ?? [];
+        list.push(p);
+        proposalsByDest.set(p.destination_id, list);
+      }
+      const seenDestIds = new Set<string>();
+      const groups: any[] = [];
+      const pushGroup = (d: any, extra?: { key?: string; live?: boolean }) => {
+        if (d.id) seenDestIds.add(d.id);
+        const list = d.id ? (proposalsByDest.get(d.id) ?? []) : [];
+        const pendingProposals = list.filter((p) => p.status === "OFFERED");
+        const pastProposals = list.filter((p) => p.status !== "OFFERED");
+        const earnedCents = list.filter((p) => p.status==='SETTLED').reduce((n, p) => n + Number(p.admin_cents ?? 0), 0);
+        const scheduledCents=list.filter(p=>['BOOKED','DISPATCHING','ASSISTED_PENDING','PUBLISHED'].includes(p.status)).reduce((n,p)=>n+Number(p.admin_cents??0),0);
+        const pendingCents = pendingProposals.reduce((n, p) => n + Number(p.admin_cents ?? 0), 0);
+        groups.push({
+          id: d.id ?? extra?.key ?? d.external_id,
+          destinationId: d.id ?? null,
+          key: extra?.key ?? null,
+          name: d.name,
+          members: Number(d.members ?? 0),
+          kind: d.kind ?? "GROUP",
+          state: d.state ?? (extra?.live ? "CONNECTED" : "SELECTED"),
+          earnedCents,
+          scheduledCents,
+          pendingCents,
+          pendingProposals,
+          pastProposals,
+        });
+      };
+      for (const cr of connRows) {
+        const ext = "wa-sandbox:" + hash(cr.external_id);
+        const dest = byExtId.get(ext);
+        if (dest) pushGroup(dest, { key: cr.destination_key });
+        else pushGroup({ external_id: ext, name: cr.name, members: cr.members, kind: cr.kind, state: "SELECTED" }, { key: cr.destination_key });
+      }
+      for (const lg of liveGroups) {
+        if (!groups.some((g) => g.key === lg.key)) {
+          pushGroup({ external_id: lg.key, name: lg.name, members: lg.members, kind: lg.kind, state: lg.selected ? "SELECTED" : "AVAILABLE" }, { key: lg.key, live: true });
+        }
+      }
+      if (!cid) {
+        for (const d of destinations) {
+          if (!seenDestIds.has(d.id)) pushGroup(d);
+        }
+      }
+      const pendingCents = groups.reduce((n,g)=>n+g.pendingCents,0);
+      const ids=groups.map(g=>g.destinationId).filter(Boolean);
+      const earningsSeries=ids.length?await all(m.db,"SELECT to_char(l.created_at AT TIME ZONE 'America/Sao_Paulo','YYYY-MM-DD') AS day,(-SUM(l.amount_cents))::bigint AS cents FROM ledger l JOIN proposals p ON p.id=l.proposal_id WHERE l.account=$1 AND p.destination_id=ANY($2::text[]) AND l.created_at>=now()-interval '30 days' GROUP BY 1 ORDER BY 1",['ADMIN:'+a.id,ids]):[];
+      return {
+        earnings: { ...earnings, pendingCents },
+        earningsSeries:completeLedgerDays(earningsSeries.map(r=>({day:r.day,cents:Number(r.cents)}))),
+        connections:connections.map(c=>({id:c.id,status:c.status,accountName:c.accountName,maskedNumber:c.maskedNumber,saved:c.saved})),
+        groupReadError,
+        groups,
+      };
+    })
+    .get("/v1/advertiser/overview", async ({ request }) => {
+      const a = await overviewActor(request);
+      let advId = a.id;
+      if (a.role === "ADMIN") {
+        const prof = await one(m.db, "SELECT advertiser_id FROM ai_advertiser_profiles WHERE admin_id=$1", [a.id]);
+        if (!prof) return { campaigns: [], summary: { totalCampaigns: 0, totalGroups: 0, publishedGroups: 0, potentialReach: 0, totalBudgetCents: 0 } };
+        advId = prof.advertiser_id;
+      } else {
+        m.role(a, "ADVERTISER");
+      }
+      const advActor: Actor = { id: advId, role: "ADVERTISER", name: a.name };
+      const campaigns = await m.listCampaigns(advActor);
+      const out = await Promise.all(
+        campaigns.map(async (c) => {
+          const rep = await m.report(advActor, c.id);
+          return {
+            ...campaignPublic(c),
+            preview:rep.creative,
+            occurrences:rep.occurrences,
+            paymentStatus: rep.payment?.status ?? null,
+            amountCents: rep.payment?.amount_cents ?? c.budget_cents,
+            unusedRefundCents: rep.payment?.unused_refund_cents ?? 0,
+            potentialReach: rep.potentialAudience,
+            simulatedPublications: rep.simulatedPublications,
+            verifiedRealPublications: rep.verifiedRealPublications,
+            ...distributionPublic(rep.placements),
+            actualViews:rep.actualViews,clicks:rep.clicks,conversions:rep.conversions,conversionValueCents:rep.conversionValueCents,spentCents:rep.spentCents,clickScope:rep.clickScope,conversionScope:rep.conversionScope,
+          };
+        }),
+      );
+      return {
+        campaigns: out,
+        summary: {
+          totalCampaigns: out.length,
+          totalGroups: out.reduce((n, c) => n + c.groupsTotal, 0),
+          publishedGroups: out.reduce((n, c) => n + c.groupsPublished, 0),
+          potentialReach: out.reduce((n, c) => n + c.potentialReach, 0),
+          totalBudgetCents: out.reduce((n, c) => n + Number(c.budget_cents ?? 0), 0),
+        },
+      };
+    })
+    .get("/r/:id",async({params})=>{
+      const r=await clickRedirect(m.db,sid.parse(params.id));
+      return new Response(null,{status:302,headers:{Location:r.url,"Cache-Control":"no-store","Referrer-Policy":"no-referrer"}});
+    })
+    .get("/v1/admin/proposals/:id/publication-creative",async({request,params})=>m.publicationPreview(await auth(request),sid.parse(params.id)))
+    .post("/v1/advertiser/conversions",async({request,body})=>{
+      const actor=await auth(request);
+      const event=z.object({clickId:sid,externalId:z.string().min(1).max(128),valueCents:z.number().int().min(0).max(100000000).optional()}).strict().parse(body);
+      return recordConversion(m.db,actor,event);
+    })
     .post("/v1/admin/payouts", async ({ request, body }) => {
       const b = z
         .object({ amountCents: z.number().int().positive(), requestKey: text })
         .parse(body);
-      return m.payout(await auth(request), b.amountCents, b.requestKey);
+      return command(request,b,a=>m.payout(a,b.amountCents,b.requestKey));
     })
     .get("/v1/operator/overview", async ({ request }) => {
       m.role(await auth(request), "OPERATOR");
@@ -340,9 +561,9 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       return Object.fromEntries(results);});
     })
     .get("/v1/operator/infrastructure",async({request})=>{m.role(await auth(request),"OPERATOR");return {workload,primarySql:m.db.metrics??null,readSide:await reads?.status()??{configured:false},queues:await jobs?.status()??null,deadLetter:await jobs?.failed()??[],failures:await all(m.db,"SELECT id,queue,kind,attempts,error_class,created_at,retried_at FROM job_failures ORDER BY created_at DESC LIMIT 50")}})
-    .post("/v1/operator/jobs/retry",async({request,body})=>{m.role(await auth(request),"OPERATOR");requireThat(jobs,"QUEUES_DISABLED",503);const b=z.object({queue:z.enum(["market","whatsapp"]),jobId:z.string().min(1).max(200)}).parse(body);return jobs.retry(b.queue,b.jobId)})
+    .post("/v1/operator/jobs/retry",async({request,body})=>command(request,body,async a=>{m.role(a,"OPERATOR");requireThat(jobs,"QUEUES_DISABLED",503);const b=z.object({queue:z.enum(["market","whatsapp"]),jobId:z.string().min(1).max(200)}).parse(body);return jobs.retry(b.queue,b.jobId)}))
     .post("/v1/operator/destinations/:id/verify", async ({ request, params }) =>
-      m.verifyDestination(await auth(request), sid.parse(params.id)),
+      command(request,null,a=>m.verifyDestination(a,sid.parse(params.id))),
     )
     .post("/v1/operator/payments/confirm", async ({ request, body }) => {
       const b = z
@@ -352,60 +573,60 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
           eventId: text,
         })
         .parse(body);
-      return m.payment(
-        await auth(request),
+      return command(request,b,a=>m.payment(
+        a,
         b.providerRef,
         b.amountCents,
         b.eventId,
-      );
+      ));
     })
     .post(
       "/v1/operator/payments/:id/abacate-dev",
       async ({ request, params }) =>
-        abacate.create(await auth(request), sid.parse(params.id)),
+        command(request,null,a=>abacate.create(a,sid.parse(params.id))),
     )
     .post(
       "/v1/operator/payments/:id/abacate-dev/reconcile",
       async ({ request, params }) =>
-        abacate.reconcile(await auth(request), sid.parse(params.id)),
+        command(request,null,a=>abacate.reconcile(a,sid.parse(params.id))),
     )
     .post(
       "/v1/operator/deliveries/:id/review",
       async ({ request, params, body }) =>
-        m.reviewEvidence(
-          await auth(request),
+        command(request,body,a=>m.reviewEvidence(
+          a,
           sid.parse(params.id),
           z.object({ approved: z.boolean() }).parse(body).approved,
-        ),
+        )),
     )
     .post(
       "/v1/operator/proposals/:id/dispute",
       async ({ request, params, body }) =>
-        m.resolveDispute(
-          await auth(request),
+        command(request,body,a=>m.resolveDispute(
+          a,
           sid.parse(params.id),
           z.object({ refund: z.boolean() }).parse(body).refund,
-        ),
+        )),
     )
     .post("/v1/operator/proposals/:id/refund", async ({ request, params }) =>
-      m.confirmRefund(await auth(request), sid.parse(params.id)),
+      command(request,null,a=>m.confirmRefund(a,sid.parse(params.id))),
     )
     .post("/v1/operator/payments/:id/refund", async ({ request, params }) =>
-      m.confirmLateRefund(await auth(request), sid.parse(params.id)),
+      command(request,null,a=>m.confirmLateRefund(a,sid.parse(params.id))),
     )
     .post(
       "/v1/operator/payouts/:id/decide",
       async ({ request, params, body }) =>
-        m.decidePayout(
-          await auth(request),
+        command(request,body,a=>m.decidePayout(
+          a,
           sid.parse(params.id),
           z.object({ approved: z.boolean() }).parse(body).approved,
-        ),
+        )),
     )
-    .post("/v1/operator/tick", async ({ request }) => {
-      m.role(await auth(request), "OPERATOR");
+    .post("/v1/operator/tick", async ({ request }) => command(request,null,async a=>{
+      m.role(a, "OPERATOR");
       return jobs?jobs.trigger("market"):m.tick();
-    })
+    }))
     .post(
       "/webhooks/payments",
       async ({ request }) => {

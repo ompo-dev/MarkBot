@@ -63,17 +63,16 @@ export async function openDb(
   }
   const schema = (
     await Promise.all(
-      ["001_init.sql", "002_media.sql", "003_integrations.sql", "004_self_chat.sql", "005_connector.sql", "006_ai.sql", "007_jobs.sql"].map((p) =>
+      ["001_init.sql", "002_media.sql", "003_integrations.sql", "004_self_chat.sql", "005_connector.sql", "006_ai.sql", "007_jobs.sql", "008_commands.sql", "009_schedule.sql", "010_marketplace_economics.sql", "012_recurrence_demand.sql"].map((p) =>
         readFile(new URL(p, import.meta.url), "utf8"),
       ),
     )
   ).join("\n");
-  // SQL migration is idempotent; run each statement for both drivers.
-  for (const stmt of schema
-    .split(";")
-    .map((x) => x.trim())
-    .filter(Boolean))
-    await db.query(stmt);
+  // These migrations use ordinary SQL and dollar-quoted PL/pgSQL bodies.
+  // Run schema changes under the same serialized transaction in both drivers.
+  const transitionSchema=await readFile(new URL("011_marketplace_transitions.sql",import.meta.url),"utf8");
+  const splitSql=(sql:string)=>{const statements:string[]=[];let start=0,quoted=false,dollar=false;for(let i=0;i<sql.length;i++){if(!quoted&&sql.slice(i,i+2)==="$$"){dollar=!dollar;i++;continue;}if(!dollar&&sql[i]==="'"){if(quoted&&sql[i+1]==="'"){i++;continue;}quoted=!quoted;}if(!quoted&&!dollar&&sql[i]===";"){const s=sql.slice(start,i).trim();if(s)statements.push(s);start=i+1;}}const tail=sql.slice(start).trim();if(tail)statements.push(tail);return statements;};
+  await db.tx(async q=>{for(const stmt of splitSql(schema+"\n"+transitionSchema))await q.query(stmt);});
   db.metrics=metrics;return db;
 }
 export async function one(q: Query, sql: string, params: unknown[] = []) {

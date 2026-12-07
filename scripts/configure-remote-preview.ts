@@ -1,0 +1,13 @@
+import {readFile,writeFile} from 'node:fs/promises';
+const run=(cmd:string[])=>{const r=Bun.spawnSync(cmd);if(r.exitCode!==0)throw new Error(`Command failed: ${cmd[0]}`);return r.stdout.toString().trim()};
+const tailnet=JSON.parse(run(['tailscale','status','--json']));
+const login=tailnet.User?.[String(tailnet.Self?.UserID)]?.LoginName;
+const dns=tailnet.Self?.DNSName?.replace(/\.$/,'');
+if(tailnet.BackendState!=='Running'||!dns||!/^[a-z0-9.-]+\.ts\.net$/.test(dns)||typeof login!=='string'||!/^[\w.+@-]+$/.test(login))throw Error('TAILNET_IDENTITY_UNAVAILABLE');
+const owners=run(['docker','exec','markbot-postgres-1','psql','-U','markbot','-d','markbot_app','-t','-A','-c',"SELECT DISTINCT u.id FROM users u JOIN self_chat_consent c ON c.admin_id=u.id WHERE c.enabled=true AND u.active=true AND u.role='ADMIN';"]).split(/\r?\n/).filter(Boolean);
+if(owners.length!==1||!/^[a-f0-9-]{36}$/.test(owners[0]))throw Error('SELECT_EXACTLY_ONE_REMOTE_ADMIN');
+const path='.data/docker.env';
+const current=await readFile(path,'utf8');
+const next=current.split(/\r?\n/).filter(line=>!/^MARKBOT_REMOTE_(HOST|VIEWER|ADMIN_ID)=/.test(line)).join('\n').trimEnd();
+await writeFile(path,next+`\nMARKBOT_REMOTE_HOST=${dns}:8443\nMARKBOT_REMOTE_VIEWER=${login}\nMARKBOT_REMOTE_ADMIN_ID=${owners[0]}\n`);
+console.log('Remote preview explicitly restricted to this Tailscale account and one existing administrator.');

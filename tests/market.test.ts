@@ -497,6 +497,129 @@ test("IAP and contribution floor", () => {
   expect(quote(1000, geo, 9000, 0).admin).toBe(13500);
   expect(geoMatches(geo, { ...geo, city: "Canoas" })).toBe(false);
 });
+test("recurrence books separate slots with one payment and never publishes twice",async()=>{
+ const saved=now;
+ try{
+  const f=await setup();
+  const dest=await one(db,"SELECT geo FROM destinations WHERE id=$1",[f.d.id]);
+  const second=new Date(Date.parse(f.scheduledAt)+hours(48)).toISOString();
+  const c=await m.createCampaign(f.adv,{title:"Recorrente",category:"FOOD",geo:dest.geo,desiredAudience:1000,budgetCents:60000,scheduledAt:f.scheduledAt,recurringSlots:[f.scheduledAt,second],mode:"SIMULATED"});
+  const rev=await m.addCreative(f.adv,c.id,{text:"Oferta recorrente",media:[]});await m.approveCreative(f.adv,c.id,rev.id,rev.hash);
+  expect((await m.match(f.adv,c.id)).offers).toBe(2);
+  for(const n of (await m.notifications(f.admin)).filter(n=>n.proposal_id)){await m.ack(f.admin,n.id);await m.decide(f.admin,n.proposal_id,"APPROVE");}
+  const q=await m.getQuote(f.adv,c.id);const pay=await m.checkout(f.adv,c.id,q.hash);
+  expect(pay.amountCents).toBeLessThanOrEqual(60000);
+  await m.payment(f.op,pay.providerRef,pay.amountCents,"recurring-"+id());
+  for(const slot of [f.scheduledAt,second]){now=Date.parse(slot);await m.tick();await m.tick();}
+  const report=await m.report(f.adv,c.id);
+  expect(report.occurrences.map(s=>s.publications)).toEqual([1,1]);
+  expect(report.simulatedPublications).toBe(2);
+ }finally{now=saved;}
+});
+test("adaptive demand reads distinct actual campaign requests in the matching market",async()=>{
+ const f=await setup(),c=await one(db,"SELECT * FROM campaigns WHERE id=$1",[f.c.id]);
+ const {observedDemand}=await import("../packages/pricing/demand");
+ const baseline=await observedDemand(db,c,1000,1000,now);
+ for(let i=0;i<10;i++){
+  const a=await m.createUser("Demand "+i,"ADVERTISER");
+  const req=await m.createCampaign(a,{title:"Demand",category:"FOOD",geo:c.geo,desiredAudience:1000,budgetCents:20000,scheduledAt:f.scheduledAt,mode:"SIMULATED"});
+  await db.query("UPDATE campaigns SET status='WAIT_ADMIN' WHERE id=$1",[req.id]);
+ }
+ const d=await observedDemand(db,c,1000,1000,now);
+ expect(d.buyers).toBe(baseline.buyers+10);expect(d.demand).toBe(baseline.demand+10000);expect(d.confidence).toBe(1);expect(d.scarcity).toBe(1);
+});
+test("V2 version frozen and audit persisted",async()=>{
+ const old=process.env.MARKBOT_PRICING_VERSION;
+ try{
+  process.env.MARKBOT_PRICING_VERSION="2";const f=await setup();
+  await db.query("UPDATE campaigns SET budget_cents=30000 WHERE id=$1",[f.c.id]);
+  process.env.MARKBOT_PRICING_VERSION="1";
+  await m.match(f.adv,f.c.id);
+  const p=(await m.proposals(f.admin))[0];
+  expect(p.pricing_version).toBe(2);expect(p.pricing_snapshot.version).toBe(2);
+  expect(p.gross_cents).toBe(p.admin_cents+p.platform_cents);
+  expect(p.platform_cents-p.costs_cents).toBeGreaterThanOrEqual(200);
+  expect((await one(db,"SELECT members FROM audience_snapshots WHERE proposal_id=$1 AND stage='OFFER'",[p.id]))?.members).toBe(1000);
+  const n=(await m.notifications(f.admin))[0];await m.ack(f.admin,n.id);
+  await m.decide(f.admin,p.id,"REJECT");
+  const events=await all(db,"SELECT * FROM proposal_events WHERE proposal_id=$1",[p.id]);
+  expect(events.some(e=>e.previous_status==="OFFERED"&&e.next_status==="REJECTED"&&e.actor_id===f.admin.id)).toBe(true);
+  expect(events.some(e=>e.reason==="STATE_TRANSITION"&&e.next_status==="REJECTED")).toBe(true);
+ }finally{if(old===undefined)delete process.env.MARKBOT_PRICING_VERSION;else process.env.MARKBOT_PRICING_VERSION=old;}
+});
+test("expired approval is blocked before worker, message revocation is scoped and idempotent",async()=>{
+ const oldNow=now;now=Date.now();
+ try{
+  const f=await setup();const sent:string[]=[],revoked:string[]=[];const identity="expiry-test";
+  const fake={selfIdentity:()=>identity,connectedAdmins:()=>[f.admin],sendSelf:async()=>{const transport=id();sent.push(transport);return transport},revokeSelf:async(_a:unknown,_i:unknown,transport:string)=>{revoked.push(transport);return {submitted:true}}} as unknown as ConnectionService;
+  const self=new SelfChat(m,fake);await self.consent(f.admin,true);await m.match(f.adv,f.c.id);await self.flush();
+  const p=(await m.proposals(f.admin))[0];
+  expect(sent.length).toBe(1);expect((await one(db,"SELECT transport_id FROM approval_message_refs WHERE proposal_id=$1",[p.id]))?.transport_id).toBe(sent[0]);
+  now+=hours(4);
+  await expect(m.decide(f.admin,p.id,"APPROVE")).rejects.toThrow("OFFER_EXPIRED_OR_UNDELIVERED");
+  await m.tick();await self.flush();await self.flush();
+  expect(revoked).toEqual(sent);expect((await m.proposals(f.admin))[0].status).toBe("EXPIRED");
+  expect((await one(db,"SELECT revoke_state FROM approval_message_refs WHERE proposal_id=$1",[p.id]))?.revoke_state).toBe("SUBMITTED");
+  expect((await one(db,"SELECT count(*)::int AS n FROM proposal_events WHERE proposal_id=$1 AND reason='DEADLINE'",[p.id]))?.n).toBe(1);
+ }finally{now=oldNow;}
+});
+test("tracking rejects sandbox, attributes a verified test fixture without exposing group data",async()=>{
+ const oldNow=now,old=process.env.MARKBOT_TRACKING_ENABLED;
+ try{
+  const f=await setup();const rev=await m.addCreative(f.adv,f.c.id,{text:"Pizza com link",link:"https://example.com/pizza",presentation:"CTA",ctaLabel:"Ver"});await m.approveCreative(f.adv,f.c.id,rev.id,rev.hash);
+  const {p}=await reserve(f);await m.payment(f.op,p.providerRef,p.amountCents,"tracking:"+p.id);
+  const link=await one(db,"SELECT t.* FROM tracking_links t JOIN deliveries l ON l.id=t.delivery_id JOIN proposals p ON p.id=l.proposal_id WHERE p.campaign_id=$1",[f.c.id]);
+  expect(link?.id).toBeTruthy();
+  const {clickRedirect,recordConversion,publicationCreative}=await import("../services/campaign-metrics");
+  process.env.MARKBOT_TRACKING_ENABLED="true";await expect(clickRedirect(db,link.id)).rejects.toThrow("NOT_FOUND");
+  const original={text:"Pizza",link:"https://example.com/pizza"};
+  const prepared=await publicationCreative(db,link.delivery_id,original,"https://ads.example.com");
+  expect(prepared.content.link).toBe("https://ads.example.com/r/"+link.id);expect(original.link).toBe("https://example.com/pizza");
+  now=Date.parse(f.scheduledAt);await m.tick();
+  await expect(clickRedirect(db,link.id)).rejects.toThrow("NOT_FOUND");
+  // In-memory test fixture only. Production cannot mark sandbox deliveries as verified.
+  await db.query("UPDATE deliveries SET evidence=$2 WHERE id=$1",[link.delivery_id,JSON.stringify({mode:"TEST_FIXTURE",realPublication:true})]);
+  const redirect=await clickRedirect(db,link.id),u=new URL(redirect.url),clickId=u.searchParams.get("mb_click")!;
+  expect(u.hostname).toBe("example.com");expect(clickId).toBeTruthy();expect(redirect.url).not.toContain(f.d.id);
+  const other=await m.createUser("Other conversion","ADVERTISER");
+  await expect(recordConversion(db,other,{clickId,externalId:"order-1"})).rejects.toThrow("NOT_FOUND");
+  expect((await recordConversion(db,f.adv,{clickId,externalId:"order-1",valueCents:9000})).duplicate).toBe(false);
+  expect((await recordConversion(db,f.adv,{clickId,externalId:"order-1",valueCents:9000})).duplicate).toBe(true);
+  const report=await m.report(f.adv,f.c.id);expect(report.clicks).toBe(1);expect(report.conversions).toBe(1);expect(report.actualViews).toBeNull();
+ }finally{now=oldNow;if(old===undefined)delete process.env.MARKBOT_TRACKING_ENABLED;else process.env.MARKBOT_TRACKING_ENABLED=old;}
+});
+test("advertiser privacy and creative media authorization", async () => {
+  const f=await setup(), other=await m.createUser("Other advertiser","ADVERTISER"), otherAdmin=await m.createUser("Other admin","ADMIN");
+  const {upload}=await import("../packages/campaigns/media");
+  const {mkdtemp,rm}=await import("node:fs/promises");
+  const {tmpdir}=await import("node:os");
+  const {join}=await import("node:path");
+  const dir=await mkdtemp(join(tmpdir(),"markbot-media-test-")), previous=process.env.MEDIA_DIR;
+  process.env.MEDIA_DIR=dir;
+  try{
+    const bytes=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0xkAAAAASUVORK5CYII=","base64");
+    const asset=await upload(m,f.adv,new File([bytes],"pixel.png",{type:"image/png"}));
+    const rev=await m.addCreative(f.adv,f.c.id,{text:"Pizza com imagem",presentation:"IMAGE",media:[{kind:"IMAGE",ref:asset.ref}]});
+    await m.approveCreative(f.adv,f.c.id,rev.id,rev.hash);
+    await m.match(f.adv,f.c.id);
+    const p=(await m.proposals(f.admin)).find(p=>p.campaign_id===f.c.id)!;
+    expect(p.preview.text).toBe("Pizza com imagem");
+    expect(p.category).toBe("FOOD");
+    const app=buildApp(m);
+    const get=(path:string,actor:{token:string})=>app.handle(new Request("http://localhost"+path,{headers:{Authorization:"Bearer "+actor.token}}));
+    for(const path of ["/v1/advertiser/overview","/v1/campaigns/"+f.c.id+"/report","/v1/campaigns"]){
+      const res=await get(path,f.adv);expect(res.status).toBe(200);
+      const body=await res.text();expect(body).not.toContain("Grupo de teste");expect(body).not.toContain(f.d.id);expect(body).not.toContain("destination_id");expect(body).not.toContain('"placements"');
+    }
+    const campaignPath="/v1/dashboard/creative-media/campaign/"+f.c.id+"/"+asset.ref;
+    const proposalPath="/v1/dashboard/creative-media/proposal/"+p.id+"/"+asset.ref;
+    const own=await get(campaignPath,f.adv);expect(own.status).toBe(200);expect(own.headers.get("content-type")).toBe("image/png");
+    expect((await get(proposalPath,f.admin)).status).toBe(200);
+    expect((await get(campaignPath,other)).status).toBe(404);
+    expect((await get(proposalPath,otherAdmin)).status).toBe(404);
+    expect((await get(proposalPath,f.adv)).status).toBe(403);
+  }finally{if(previous===undefined)delete process.env.MEDIA_DIR;else process.env.MEDIA_DIR=previous;await rm(dir,{recursive:true,force:true});}
+});
 test("self-chat opt-in, proposal delivery, identity binding and approval replay",async()=>{
  const f=await setup();const messages:string[]=[];let identity="identity-A";
  const fake={selfIdentity:()=>identity,connectedAdmins:()=>[f.admin],sendSelf:async(_a:unknown,_i:unknown,text:string)=>{messages.push(text);return id()}} as unknown as ConnectionService;

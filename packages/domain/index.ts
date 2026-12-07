@@ -64,7 +64,7 @@ export const Mode = z.enum(["SIMULATED", "ASSISTED"]);
 export const Creative = z
   .object({
     text: z.string().trim().min(1).max(3000),
-    link: z.url({ protocol: /^https$/ }).optional(),
+    link: z.url({ protocol: /^https$/ }).refine(s=>{const u=new URL(s);return !u.username&&!u.password},"INVALID_LINK").optional(),
     media: z
       .array(
         z.object({
@@ -127,6 +127,7 @@ export const CampaignInput = z
     desiredAudience: z.number().int().min(1).max(1000000),
     budgetCents: z.number().int().min(1).max(100000000),
     scheduledAt: z.iso.datetime({ offset: true }),
+    recurringSlots: z.array(z.iso.datetime({offset:true})).min(2).max(30).optional(),
     mode: Mode,
   })
   .strict();

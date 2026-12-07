@@ -1,17 +1,22 @@
 import {createButton,createInput} from "./ui-adapter";
+import {renderWhatsAppPanel} from "./whatsapp-panel";
 const $ = (id) => document.getElementById(id);
 let token = "",
   actor = null,
   busy = false;
 async function api(path, method = "GET", body) {
-  const r = await fetch(path, {
+  const mutation = !["GET", "HEAD"].includes(method);
+  const options = {
     method,
     headers: {
       ...(token ? {Authorization: "Bearer " + token} : {}),
       ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...(mutation ? { "Idempotency-Key": crypto.randomUUID() } : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  };
+  let r;
+  try { r = await fetch(path, options); } catch (e) { if (!mutation) throw e; r = await fetch(path, options); }
   const data = await r.json();
   if (!r.ok) throw new Error(data.error || r.status);
   return data;
@@ -207,7 +212,7 @@ async function enterWorkspace(){
   $("connector-panel").hidden = actor.role !== "ADMIN";
   document.querySelector('[data-view="connections"]').hidden=actor.role!=="ADMIN";
   selectView(actor.role==="ADMIN"?"connections":"operations");
-  if(actor.role === "ADMIN"){void refreshConnector();if(localLogin)void loadConnectorGroups().catch(()=>{});}
+  if(actor.role === "ADMIN"){void refreshConnector();}
   await send("MENU");
 }
 async function localRequest(path){
@@ -282,7 +287,7 @@ $("logout").onclick = async () => {
   $("login").hidden = false;
   $("records").replaceChildren();
   $("messages").replaceChildren();
-  void startPairingView();
+  void openLocalWorkspace();
 };
 $("chat-form").onsubmit = (e) => {
   e.preventDefault();
@@ -295,6 +300,7 @@ $("chat-form").onsubmit = (e) => {
 $("menu").onclick = () => send("MENU");
 $("refresh").onclick = refresh;
 let connectorTimer, qrUrl, connectorRequest=false;
+let connectorState={status:"IDLE",enabled:false};
 function stopConnectorPolling(){clearTimeout(connectorTimer);if(qrUrl){URL.revokeObjectURL(qrUrl);qrUrl=undefined}}
 function connectorButton(name,fn){const {host,button:b}=createButton(name);b.onclick=async()=>{b.disabled=true;try{await fn();await refreshConnector()}catch(e){$("connector-note").textContent=e.message}finally{b.disabled=false}};return host}
 async function refreshConnector(){
@@ -303,25 +309,16 @@ async function refreshConnector(){
  try{
  const s=await api("/v1/connector/whatsapp");
  if(actor?.id!==owner)return;
- setStatusPill("connector-status",({CONNECTED:"Conectado",WAITING:"Aguardando",RECONNECTING:"Reconectando",PAUSED:"Pausado",IDLE:"Desconectado",FAILED:"Falha",DISCONNECTED:"Desconectado"})[s.status]??s.status,s.status==="CONNECTED"?"success-light":s.status==="FAILED"?"warning-light":"secondary");
- $("connector-note").textContent=!s.enabled?"Laboratório desabilitado no servidor.":s.error??"Sessão de laboratório; nenhum anúncio real será publicado automaticamente.";
- const actions=$("connector-actions");actions.replaceChildren();
- const agree=()=>{if(!$("connector-consent").checked)throw new Error("Confirme que é titular da conta de teste.");return true};
- if(s.enabled&&!["WAITING","CONNECTED","RECONNECTING"].includes(s.status)){
- actions.append(connectorButton("Conectar por QR",()=>api("/v1/connector/whatsapp/link","POST",{consent:agree()})),connectorButton("Conectar por código",()=>{const phone=$("connector-phone").value.replace(/\D/g,"");if(!/^\d{8,15}$/.test(phone))throw new Error("Informe seu número com código do país e DDD.");return api("/v1/connector/whatsapp/link","POST",{consent:agree(),phone})}),connectorButton("Reconectar sessão",()=>api("/v1/connector/whatsapp/link","POST",{consent:agree(),resume:true})),connectorButton("Esquecer sessão",()=>api("/v1/connector/whatsapp/disconnect","POST")));
- }
- if(s.status==="WAITING")actions.append(connectorButton("Cancelar",()=>api("/v1/connector/whatsapp/cancel","POST")));
- if(s.status==="CONNECTED")actions.append(connectorButton("Listar grupos",loadConnectorGroups),connectorButton("Pausar",()=>api("/v1/connector/whatsapp/pause","POST")),connectorButton("Desconectar",()=>api("/v1/connector/whatsapp/disconnect","POST")));
- if(s.status==="RECONNECTING")actions.append(connectorButton("Desconectar",()=>api("/v1/connector/whatsapp/disconnect","POST")));
- const qrBox=$("connector-qr");
+ const wasConnected=connectorState.status==="CONNECTED";connectorState=s;
  if(s.status==="WAITING"&&s.qrAvailable){
  const r=await fetch("/v1/connector/whatsapp/qr",{headers:token?{Authorization:"Bearer "+token}:{},cache:"no-store"});
- if(r.ok&&actor?.id===owner){if(qrUrl)URL.revokeObjectURL(qrUrl);qrUrl=URL.createObjectURL(await r.blob());const img=el("img");img.src=qrUrl;img.alt="QR de vinculação do WhatsApp";img.width=280;img.height=280;qrBox.replaceChildren(el("p","WhatsApp → Dispositivos conectados → Conectar dispositivo"),img)}
- }else{if(qrUrl){URL.revokeObjectURL(qrUrl);qrUrl=undefined}qrBox.replaceChildren();if(s.code)qrBox.append(el("strong",s.code))}
+ if(r.ok&&actor?.id===owner){if(qrUrl)URL.revokeObjectURL(qrUrl);qrUrl=URL.createObjectURL(await r.blob());}
+ }else{if(qrUrl){URL.revokeObjectURL(qrUrl);qrUrl=undefined}}
+ renderWhatsAppPanel({state:s,name:[s.accountName||actor.name,s.maskedNumber?"("+s.maskedNumber+")":""].filter(Boolean).join(" "),qr:qrUrl,api,refresh:refreshConnector,loadGroups:loadConnectorGroups});
  if(s.status!=="CONNECTED")$("connector-groups").replaceChildren();
  $("connector-self").hidden=s.status!=="CONNECTED";
- if(s.status==="CONNECTED")await refreshSelf();
- }catch(e){if(actor?.id===owner)$("connector-note").textContent=e.message}finally{connectorRequest=false;if(actor?.id===owner)connectorTimer=setTimeout(refreshConnector,1800)}
+ if(s.status==="CONNECTED"){await refreshSelf();if(!wasConnected)void loadConnectorGroups().catch(()=>{});}
+ }catch(e){if(actor?.id===owner)renderWhatsAppPanel({state:connectorState,name:actor.name,readError:e.message,api,refresh:refreshConnector,loadGroups:loadConnectorGroups})}finally{connectorRequest=false;if(actor?.id===owner)connectorTimer=setTimeout(refreshConnector,1800)}
 }
 let selfEnabled=false;
 async function refreshSelf(){
@@ -369,4 +366,9 @@ function configureInventory(g,row){
  const {host:buttonHost,button}=createButton("Cadastrar espaço sandbox",false,"submit");form.append(buttonHost);form.onsubmit=async e=>{e.preventDefault();button.disabled=true;try{const parts=geo.value==="*"?[]:geo.value.split("/").map(x=>x.trim());if(parts.length>5)throw new Error("Geografia inválida");const loc=Object.fromEntries(["continent","country","state","city","neighborhood"].slice(0,parts.length).map((k,i)=>[k,parts[i]]));
  const r=await api("/v1/connector/whatsapp/groups/"+g.key+"/inventory","POST",{category:select.value,geo:loc,rules:{categories:[select.value],days:days.value.split(",").map(Number),startHour:Number(start.value),endHour:Number(end.value),weeklyLimit:Number(weekly.value),minPayoutCents:Math.round(Number(minimum.value)*100)}});form.replaceChildren(el("p","Inventário "+r.state+" · aguardando verificação sandbox do operador. Nenhum envio real."));await refresh()}catch(e){$("connector-note").textContent=e.message}finally{button.disabled=false}};row.append(form);
 }
-void startPairingView();
+async function openLocalWorkspace(){
+ stopPairingView();
+ try{await localRequest("/v1/local/session");localLogin=true;await enterWorkspace();}
+ catch(e){$("pair-status").textContent="Entre com seu token de desenvolvimento."; $("login-qr").replaceChildren();$("pair-retry").hidden=false;$("token-details").open=true;}
+}
+void openLocalWorkspace();
