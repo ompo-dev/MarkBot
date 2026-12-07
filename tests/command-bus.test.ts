@@ -30,8 +30,8 @@ test('external uncertainty and rejected commands remain fail closed',async()=>{
  await expect(bus.dispatch(a,'rejected',rejected)).rejects.toThrow('DENIED');await expect(bus.dispatch(a,'rejected',rejected)).rejects.toThrow('DENIED');expect(calls).toBe(2);
 });
 test('remote preview requires configured private proxy identity and rejects cross-site access',()=>{
- const config={host:'test.example:8443',login:'owner@example.com',adminId:'test'};
- const headers=new Headers({host:config.host,'x-markbot-local-proxy':'1','tailscale-user-login':config.login});
+ const config={host:'test.example:8443',login:'owner@example.com',adminId:'test',proxySecret:'synthetic-proof-for-test-only-123456789'};
+ const headers=new Headers({host:config.host,'x-markbot-local-proxy':'1','tailscale-user-login':config.login,'x-markbot-remote-proof':config.proxySecret});
  expect(canViewRemote(headers,config)).toBe(true);
  headers.set('tailscale-user-login','other@example.com');expect(canViewRemote(headers,config)).toBe(false);
  headers.set('tailscale-user-login',config.login);headers.set('sec-fetch-site','cross-site');expect(canViewRemote(headers,config)).toBe(false);

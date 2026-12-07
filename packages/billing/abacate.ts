@@ -2,7 +2,8 @@ import { z } from "zod";
 import { requireThat, time } from "../domain";
 import { one } from "../db";
 import type { Actor, Market } from "../campaigns/market";
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac } from "node:crypto";
+import {secureEqual,checkJsonShape} from "../../services/request-security";
 const response = z.object({
   data: z.object({
     id: z.string(),
@@ -36,8 +37,7 @@ const webhook = z.object({
     payerInformation: z.object({ method: z.literal("PIX") }),
   }),
 });
-const same = (a: string, b: string) =>
-  a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+const same = secureEqual;
 export class AbacateSandbox {
   constructor(
     public m: Market,
@@ -205,7 +205,8 @@ export class AbacateSandbox {
       "INVALID_WEBHOOK_SIGNATURE",
       401,
     );
-    const raw = JSON.parse(new TextDecoder().decode(bytes));
+    let raw:any;try{raw=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));}catch{requireThat(false,"INVALID_INPUT",400);}
+    checkJsonShape(raw);requireThat(raw&&typeof raw==="object"&&!Array.isArray(raw),"INVALID_INPUT",400);
     if (raw.event !== "transparent.completed") return { ignored: true };
     const e = webhook.parse(raw),
       d = e.data.transparent;

@@ -65,22 +65,22 @@ export class Market {
       403,
     );
   }
-  async actor(token: string): Promise<Actor> {
+  async actor(token: string,localOnly=false): Promise<Actor> {
     const u = await one(
       this.db,
-      "SELECT id,role,name FROM users WHERE token_hash=$1 AND active=true",
-      [hash(token)],
+      "SELECT id,role,name FROM users WHERE token_hash=$1 AND active=true AND (session_expires_at IS NULL OR session_expires_at>now()) AND (NOT $2::boolean OR (role='ADMIN' AND session_expires_at IS NOT NULL))",
+      [hash(token),localOnly],
     );
     requireThat(u, "UNAUTHORIZED", 401);
     return u as Actor;
   }
-  async createUser(name: string, role: Actor["role"], phone?: string) {
+  async createUser(name: string, role: Actor["role"], phone?: string,sessionExpiresAt?:string) {
     this.dev();
     const token = randomBytes(32).toString("hex"),
       uid = id();
     await this.db.query(
-      "INSERT INTO users(id,name,role,phone,token_hash,verified_at,dm_opt_in) VALUES($1,$2,$3,$4,$5,now(),true)",
-      [uid, name, role, phone ?? null, hash(token)],
+      "INSERT INTO users(id,name,role,phone,token_hash,verified_at,dm_opt_in,session_expires_at) VALUES($1,$2,$3,$4,$5,now(),true,$6)",
+      [uid, name, role, phone ?? null, hash(token),sessionExpiresAt??null],
     );
     return { id: uid, name, role, token };
   }

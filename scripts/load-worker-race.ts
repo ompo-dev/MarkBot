@@ -34,8 +34,11 @@ try{
  const mismatches=async()=>Number((await one(db,"SELECT count(*)::int AS n FROM (SELECT l.account,p.destination_id AS shard,sum(l.amount_cents) AS cents FROM ledger l JOIN proposals p ON p.id=l.proposal_id WHERE l.account LIKE 'ADMIN:%' GROUP BY 1,2) x FULL JOIN admin_ledger_totals t USING(account,shard) WHERE COALESCE(x.cents,0)<>COALESCE(t.amount_cents,0)")).n);
  assert.equal(await mismatches(),0);
  // Recreate the legacy pre-projection state only in this isolated database.
- await db.tx(async q=>{await q.query("DELETE FROM admin_ledger_totals");await q.query("DELETE FROM projection_migrations WHERE name='admin_ledger_totals_v1'")});
- for(let i=0;i<2;i++){const migrated=await openDb();await migrated.close();assert.equal(await mismatches(),0);}
- const result={campaigns:N,concurrentTicks:2,publishMs,published,settled,counts,ledgerMismatch:bad.n,projectionMismatch:await mismatches(),backfillAndRestart:true};
+ const managed=process.env.MARKBOT_DB_MANAGED_SCHEMA==="true";
+ if(!managed){
+  await db.tx(async q=>{await q.query("DELETE FROM admin_ledger_totals");await q.query("DELETE FROM projection_migrations WHERE name='admin_ledger_totals_v1'")});
+  for(let i=0;i<2;i++){const migrated=await openDb();await migrated.close();assert.equal(await mismatches(),0);}
+ }
+ const result={campaigns:N,concurrentTicks:2,publishMs,published,settled,counts,ledgerMismatch:bad.n,projectionMismatch:await mismatches(),backfillAndRestart:!managed,restrictedRole:managed};
  await writeFile("/results/worker-race.json",JSON.stringify(result,null,2));console.log(JSON.stringify(result));
 }finally{await db.close()}

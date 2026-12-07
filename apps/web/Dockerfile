@@ -3,6 +3,7 @@ WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
 COPY apps/web apps/web
+COPY services/dashboard-page.ts services/dashboard-page.ts
 COPY scripts/build-web.ts scripts/build-web.ts
 RUN bun run build:web
 FROM nginx:alpine

@@ -7,7 +7,9 @@ if(tailnet.BackendState!=='Running'||!dns||!/^[a-z0-9.-]+\.ts\.net$/.test(dns)||
 const owners=run(['docker','exec','markbot-postgres-1','psql','-U','markbot','-d','markbot_app','-t','-A','-c',"SELECT DISTINCT u.id FROM users u JOIN self_chat_consent c ON c.admin_id=u.id WHERE c.enabled=true AND u.active=true AND u.role='ADMIN';"]).split(/\r?\n/).filter(Boolean);
 if(owners.length!==1||!/^[a-f0-9-]{36}$/.test(owners[0]))throw Error('SELECT_EXACTLY_ONE_REMOTE_ADMIN');
 const path='.data/docker.env';
+const proof=process.env.MARKBOT_REMOTE_PROXY_SECRET;
+if(!proof||!/^[a-f0-9]{64}$/.test(proof))throw Error('TRUSTED_REMOTE_GATEWAY_PROOF_REQUIRED');
 const current=await readFile(path,'utf8');
-const next=current.split(/\r?\n/).filter(line=>!/^MARKBOT_REMOTE_(HOST|VIEWER|ADMIN_ID)=/.test(line)).join('\n').trimEnd();
-await writeFile(path,next+`\nMARKBOT_REMOTE_HOST=${dns}:8443\nMARKBOT_REMOTE_VIEWER=${login}\nMARKBOT_REMOTE_ADMIN_ID=${owners[0]}\n`);
-console.log('Remote preview explicitly restricted to this Tailscale account and one existing administrator.');
+const next=current.split(/\r?\n/).filter(line=>!/^MARKBOT_REMOTE_(HOST|VIEWER|ADMIN_ID|PROXY_SECRET)=/.test(line)).join('\n').trimEnd();
+await writeFile(path,next+`\nMARKBOT_REMOTE_HOST=${dns}:8443\nMARKBOT_REMOTE_VIEWER=${login}\nMARKBOT_REMOTE_ADMIN_ID=${owners[0]}\nMARKBOT_REMOTE_PROXY_SECRET=${proof}\n`);
+console.log('Remote preview requires a trusted gateway that verifies identity, strips client proof headers and injects the configured server-only proof.');

@@ -1,6 +1,8 @@
 name: markbot
 services:
   postgres:
+    networks: [data]
+    security_opt: ["no-new-privileges:true"]
     image: postgres:17-alpine
     entrypoint: ["/bin/sh","/etc/markbot/primary.sh"]
     environment:
@@ -17,6 +19,8 @@ services:
       retries: 30
     restart: unless-stopped
   postgres-read:
+    networks: [data]
+    security_opt: ["no-new-privileges:true"]
     image: postgres:17-alpine
     entrypoint: ["/bin/sh","/etc/markbot/replica.sh"]
     environment:
@@ -34,24 +38,47 @@ services:
       retries: 30
     restart: unless-stopped
   redis:
+    networks: [data]
+    security_opt: ["no-new-privileges:true"]
     image: redis:8-alpine
-    command: ["redis-server","--appendonly","yes","--appendfsync","everysec","--maxmemory-policy","noeviction"]
+    command: ["redis-server","--appendonly","yes","--appendfsync","everysec","--maxmemory-policy","noeviction","--requirepass","${REDIS_PASSWORD:?Run docker-local.cmd first}"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?Run docker-local.cmd first}
     volumes:
       - redis:/data
     healthcheck:
-      test: ["CMD","redis-cli","ping"]
+      test: ["CMD-SHELL","redis-cli ping | grep -qx PONG"]
       interval: 3s
       timeout: 3s
       retries: 30
     restart: unless-stopped
+  migrate:
+    image: markbot-api:latest
+    networks: [data]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    command: ["bun","scripts/migrate-db.ts"]
+    environment:
+      DATABASE_URL: postgresql://markbot:${POSTGRES_PASSWORD}@postgres:5432/markbot_app
+      MARKBOT_RUNTIME_DB_PASSWORD: ${MARKBOT_RUNTIME_DB_PASSWORD:?Run docker-local.cmd first}
+      MARKBOT_READ_DB_PASSWORD: ${MARKBOT_READ_DB_PASSWORD:?Run docker-local.cmd first}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
   api:
+    image: markbot-api:latest
+    networks: [edge,data]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
     build:
       context: .
       dockerfile: Dockerfile
     environment:
-      DATABASE_URL: postgresql://markbot:${POSTGRES_PASSWORD}@postgres:5432/markbot_app
-      READ_DATABASE_URL: postgresql://markbot:${POSTGRES_PASSWORD}@postgres-read:5432/markbot_app
-      REDIS_URL: redis://redis:6379
+      DATABASE_URL: postgresql://markbot_runtime:${MARKBOT_RUNTIME_DB_PASSWORD}@postgres:5432/markbot_app
+      READ_DATABASE_URL: postgresql://markbot_readonly:${MARKBOT_READ_DB_PASSWORD}@postgres-read:5432/markbot_app
+      MARKBOT_DB_MANAGED_SCHEMA: "true"
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
       MARKBOT_MODE: development
       MARKBOT_PRICING_VERSION: ${MARKBOT_PRICING_VERSION:-2}
       MARKBOT_DB_POOL_MAX: ${MARKBOT_API_DB_POOL_MAX:-10}
@@ -62,6 +89,7 @@ services:
       MARKBOT_REMOTE_HOST: ${MARKBOT_REMOTE_HOST:-}
       MARKBOT_REMOTE_VIEWER: ${MARKBOT_REMOTE_VIEWER:-}
       MARKBOT_REMOTE_ADMIN_ID: ${MARKBOT_REMOTE_ADMIN_ID:-}
+      MARKBOT_REMOTE_PROXY_SECRET: ${MARKBOT_REMOTE_PROXY_SECRET:-}
       MARKBOT_OWNER_ID: ${MARKBOT_OWNER_ID:-}
       MARKBOT_AI_AVAILABLE: ${MARKBOT_AI_AVAILABLE:-true}
       GEMINI_KEY_FILE: /run/secrets/gemini_key
@@ -79,6 +107,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
     healthcheck:
@@ -88,6 +118,8 @@ services:
       retries: 20
     restart: unless-stopped
   web:
+    networks: [edge]
+    security_opt: ["no-new-privileges:true"]
     build:
       context: .
       dockerfile: apps/web/Dockerfile
@@ -98,13 +130,15 @@ services:
         condition: service_healthy
     restart: unless-stopped
   worker:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    networks: [data]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    image: markbot-api:latest
     command: ["bun","services/worker/index.ts"]
     environment:
-      DATABASE_URL: postgresql://markbot:${POSTGRES_PASSWORD}@postgres:5432/markbot_app
-      REDIS_URL: redis://redis:6379
+      DATABASE_URL: postgresql://markbot_runtime:${MARKBOT_RUNTIME_DB_PASSWORD}@postgres:5432/markbot_app
+      MARKBOT_DB_MANAGED_SCHEMA: "true"
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
       MARKBOT_MODE: development
       MARKBOT_PRICING_VERSION: ${MARKBOT_PRICING_VERSION:-2}
       MARKBOT_DB_POOL_MAX: ${MARKBOT_WORKER_DB_POOL_MAX:-10}
@@ -123,6 +157,10 @@ services:
       timeout: 3s
       retries: 10
     restart: unless-stopped
+networks:
+  edge: {}
+  data:
+    internal: true
 volumes:
   postgres:
   postgres-read:

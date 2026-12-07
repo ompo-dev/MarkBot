@@ -8,7 +8,7 @@ WITH first_run AS (INSERT INTO projection_migrations(name) VALUES('admin_ledger_
 INSERT INTO admin_ledger_totals(account,shard,amount_cents)
 SELECT l.account,p.destination_id,sum(l.amount_cents) FROM ledger l JOIN proposals p ON p.id=l.proposal_id WHERE l.account LIKE 'ADMIN:%' AND EXISTS(SELECT 1 FROM first_run) GROUP BY 1,2
 ON CONFLICT(account,shard) DO UPDATE SET amount_cents=excluded.amount_cents;
-CREATE OR REPLACE FUNCTION markbot_admin_ledger_projection() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION markbot_admin_ledger_projection() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
 BEGIN
  IF TG_OP IN ('UPDATE','DELETE') THEN
   IF OLD.account LIKE 'ADMIN:%' THEN

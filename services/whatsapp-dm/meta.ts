@@ -1,4 +1,5 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac } from "node:crypto";
+import {secureEqual,checkJsonShape} from "../request-security";
 import { z } from "zod";
 import { requireThat } from "../../packages/domain";
 import { one } from "../../packages/db";
@@ -54,8 +55,7 @@ export class MetaDM {
       createHmac("sha256", this.config.appSecret).update(bytes).digest("hex");
     return (
       !!this.config.appSecret &&
-      signature.length === expected.length &&
-      timingSafeEqual(Buffer.from(signature), Buffer.from(expected))
+      secureEqual(signature,expected)
     );
   }
   private async mediaFile(media:z.infer<typeof mediaFields>){
@@ -89,7 +89,8 @@ export class MetaDM {
       "LIVE_DM_DISABLED_PENDING_G0",
       503,
     );
-    const data = payload.parse(JSON.parse(new TextDecoder().decode(bytes)));
+    let raw:unknown;try{raw=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));}catch{requireThat(false,"INVALID_INPUT",400);}
+    checkJsonShape(raw);const data = payload.parse(raw);
     let processed = 0;
     for (const entry of data.entry)
       for (const change of entry.changes) {

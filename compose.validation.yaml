@@ -1,6 +1,7 @@
 name: markbot-infra-review
 services:
   postgres:
+    security_opt: ["no-new-privileges:true"]
     image: postgres:17-alpine
     entrypoint: ["/bin/sh","/etc/markbot/primary.sh"]
     environment:
@@ -17,6 +18,7 @@ services:
       retries: 30
     networks: [isolated]
   postgres-read:
+    security_opt: ["no-new-privileges:true"]
     image: postgres:17-alpine
     entrypoint: ["/bin/sh","/etc/markbot/replica.sh"]
     environment:
@@ -34,22 +36,44 @@ services:
       retries: 30
     networks: [isolated]
   redis:
+    security_opt: ["no-new-privileges:true"]
     image: redis:8-alpine
-    command: ["redis-server","--appendonly","yes","--appendfsync","everysec","--maxmemory-policy","noeviction"]
+    command: ["redis-server","--appendonly","yes","--appendfsync","everysec","--maxmemory-policy","noeviction","--requirepass","isolated-redis-only"]
+    environment:
+      REDISCLI_AUTH: isolated-redis-only
     volumes: [redis-review:/data]
     healthcheck:
-      test: ["CMD","redis-cli","ping"]
+      test: ["CMD-SHELL","redis-cli ping | grep -qx PONG"]
       interval: 2s
       timeout: 3s
       retries: 20
     networks: [isolated]
+  migrate:
+    image: markbot-api:latest
+    command: ["bun","scripts/migrate-db.ts"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    environment:
+      DATABASE_URL: postgresql://markbot:isolated-review-only@postgres:5432/markbot_load
+      MARKBOT_RUNTIME_DB_PASSWORD: "1111111111111111111111111111111111111111111111111111111111111111"
+      MARKBOT_READ_DB_PASSWORD: "2222222222222222222222222222222222222222222222222222222222222222"
+    volumes:
+      - ./packages:/app/packages:ro
+      - ./scripts:/app/scripts:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [isolated]
   api:
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
     image: markbot-api:latest
     command: ["bun","apps/api/index.ts"]
     environment: &testenv
-      DATABASE_URL: postgresql://markbot:isolated-review-only@postgres:5432/markbot_load
-      READ_DATABASE_URL: postgresql://markbot:isolated-review-only@postgres-read:5432/markbot_load
-      REDIS_URL: redis://redis:6379
+      DATABASE_URL: postgresql://markbot_runtime:1111111111111111111111111111111111111111111111111111111111111111@postgres:5432/markbot_load
+      READ_DATABASE_URL: postgresql://markbot_readonly:2222222222222222222222222222222222222222222222222222222222222222@postgres-read:5432/markbot_load
+      MARKBOT_DB_MANAGED_SCHEMA: "true"
+      REDIS_URL: redis://:isolated-redis-only@redis:6379
       MARKBOT_MODE: development
       MARKBOT_LOCAL_QR: "true"
       MARKBOT_LOAD_ISOLATED: "yes"
@@ -70,6 +94,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       postgres-read:
         condition: service_healthy
       redis:
@@ -79,8 +105,10 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-    networks: [isolated]
+    networks: [isolated,api-edge]
   worker:
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
     image: markbot-api:latest
     command: ["bun","services/worker/index.ts"]
     environment: *testenv
@@ -95,6 +123,7 @@ services:
       retries: 30
     networks: [isolated]
   web:
+    security_opt: ["no-new-privileges:true"]
     image: markbot-web:latest
     volumes:
       - ./apps/web/dist:/usr/share/nginx/html:ro
@@ -103,15 +132,22 @@ services:
     depends_on:
       api:
         condition: service_healthy
-    networks: [isolated,web-access]
+    networks: [api-edge,web-access]
   runner:
     image: markbot-api:latest
     command: ["bun","scripts/check-stack-review.ts"]
-    environment: *testenv
+    environment:
+      <<: *testenv
+      DATABASE_URL: postgresql://markbot:isolated-review-only@postgres:5432/markbot_load
+      MARKBOT_DB_MANAGED_SCHEMA: "false"
+      SECURITY_RUNTIME_URL: postgresql://markbot_runtime:1111111111111111111111111111111111111111111111111111111111111111@postgres:5432/markbot_load
+      SECURITY_READ_URL: postgresql://markbot_readonly:2222222222222222222222222222222222222222222222222222222222222222@postgres:5432/markbot_load
     volumes: *source
     networks: [isolated]
 networks:
   isolated:
+    internal: true
+  api-edge:
     internal: true
   web-access: {}
 volumes:

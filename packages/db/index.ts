@@ -18,7 +18,7 @@ export interface Database extends Query {
   close(): Promise<void>;
 }
 export async function openDb(
-  opts: { url?: string; dir?: string } = {},
+  opts: { url?: string; dir?: string; migrate?:boolean } = {},
 ): Promise<Database> {
   const url = opts.url ?? process.env.DATABASE_URL;
   let db: Database;
@@ -87,9 +87,16 @@ export async function openDb(
       close: () => pg.close(),
     };
   }
+  if(url&&opts.migrate!==true&&process.env.MARKBOT_DB_MANAGED_SCHEMA==="true"){
+    try{
+      const marker=await db.query("SELECT name FROM projection_migrations WHERE name='security_runtime_v1'");
+      if(!marker.rows.length)throw Error("SCHEMA_MIGRATION_REQUIRED");
+    }catch(e){await db.close();throw e;}
+    db.metrics=metrics;return db;
+  }
   const schema = (
     await Promise.all(
-      ["001_init.sql", "002_media.sql", "003_integrations.sql", "004_self_chat.sql", "005_connector.sql", "006_ai.sql", "007_jobs.sql", "008_commands.sql", "009_schedule.sql", "010_marketplace_economics.sql", "012_recurrence_demand.sql", "013_read_models.sql"].map((p) =>
+      ["001_init.sql", "002_media.sql", "003_integrations.sql", "004_self_chat.sql", "005_connector.sql", "006_ai.sql", "007_jobs.sql", "008_commands.sql", "009_schedule.sql", "010_marketplace_economics.sql", "012_recurrence_demand.sql", "013_read_models.sql", "014_security.sql"].map((p) =>
         readFile(new URL(p, import.meta.url), "utf8"),
       ),
     )

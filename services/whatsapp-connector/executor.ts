@@ -1,4 +1,5 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac } from "node:crypto";
+import {secureEqual} from "../request-security";
 import { z } from "zod";
 import { requireThat, hash } from "../../packages/domain";
 export const Command = z
@@ -46,8 +47,7 @@ export class LocalSandboxExecutor {
       expected = sign(c, this.key);
     requireThat(
       this.key.length >= 32 &&
-        signature.length === expected.length &&
-        timingSafeEqual(Buffer.from(signature), Buffer.from(expected)),
+        secureEqual(signature,expected),
       "INVALID_COMMAND_SIGNATURE",
       403,
     );

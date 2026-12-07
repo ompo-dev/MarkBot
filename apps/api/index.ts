@@ -1,5 +1,4 @@
 import { Elysia } from "elysia";
-import { swagger } from "@elysiajs/swagger";
 import { z } from "zod";
 import { openDb, one, all } from "../../packages/db";
 import { Market, type Actor } from "../../packages/campaigns/market";
@@ -26,7 +25,8 @@ const sid = z.string().uuid();
 const text = z.string().min(1).max(500);
 import {InventoryMemo} from "../../packages/pricing/cache";
 import {adminDashboardPage,advertiserDashboardPage} from "../../services/dashboard-page";
-export function buildApp(m: Market, connector = new ConnectionService(undefined,undefined,undefined,new DestinationStore(m.db)), lease?: WorkerLease, selfChat = new SelfChat(m,connector), reads?:ReadSide,jobs?:Jobs) {
+import {RequestSecurity,readBoundedBody,checkJsonShape,secureEqual} from "../../services/request-security";
+export function buildApp(m: Market, connector = new ConnectionService(undefined,undefined,undefined,new DestinationStore(m.db)), lease?: WorkerLease, selfChat = new SelfChat(m,connector), reads?:ReadSide,jobs?:Jobs,security=new RequestSecurity(process.env.MARKBOT_MODE!=="test")) {
   const query=<T>(f:(model:Market)=>Promise<T>)=>reads?reads.run(db=>f(new Market(db,m.now,m.connector,m.inventoryMemo))):f(m);
   const workload={queries:0,commands:0};
   const chat = new Chat(m);
@@ -41,22 +41,33 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       request.headers.get("x-markbot-local-proxy") === "1" &&
       /^(127\.0\.0\.1|localhost):\d+$/.test(host) &&
       (!origin || origin === "http://" + host) &&
-      !["cross-site", "same-site"].includes(request.headers.get("sec-fetch-site") ?? "");
+      !["cross-site", "same-site"].includes(request.headers.get("sec-fetch-site") ?? "")&&
+      !request.headers.has("tailscale-user-login")&&!request.headers.has("x-markbot-remote-proof");
   };
   const cookieToken = (request: Request) => request.headers.get("cookie")?.match(/(?:^|;\s*)markbot_local=([a-f0-9]{64})(?:;|$)/)?.[1];
+  const requestActors=new WeakMap<Request,Actor>();
+  const peer=(request:Request):string=>app.server?.requestIP(request)?.address??"in-process";
   const auth = async (request: Request): Promise<Actor> => {
-    const token = request.headers
-      .get("authorization")
-      ?.match(/^Bearer ([a-f0-9]{64})$/)?.[1] ?? (localHost(request) ? cookieToken(request) : undefined);
-    requireThat(token, "UNAUTHORIZED", 401);
-    return m.actor(token);
+    const already=requestActors.get(request);if(already)return already;
+    const bearer=request.headers.get("authorization")?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+    const token=bearer??(localHost(request)?cookieToken(request):undefined);
+    const source=peer(request);
+    if(!token){security.authFailure(source);throw new DomainError("UNAUTHORIZED",401);}
+    const write=!["GET","HEAD"].includes(request.method),path=new URL(request.url).pathname;
+    const charged=security.beforeAuth(source,token,write,path);
+    let actor:Actor;
+    try{actor=await m.actor(token,!bearer);}catch(e){if(e instanceof DomainError&&e.status===401)security.authFailure(source,token);throw e;}
+    security.authSuccess(token,actor.id);
+    if(charged!==actor.id)security.account(actor.id,write,path);
+    requestActors.set(request,actor);
+    return actor;
   };
   // Only the two dashboard queries may use the private, read-only preview identity.
   const remoteActor=async(request:Request):Promise<Actor>=>{
-    const config={host:process.env.MARKBOT_REMOTE_HOST,login:process.env.MARKBOT_REMOTE_VIEWER,adminId:process.env.MARKBOT_REMOTE_ADMIN_ID};
+    const config={host:process.env.MARKBOT_REMOTE_HOST,login:process.env.MARKBOT_REMOTE_VIEWER,adminId:process.env.MARKBOT_REMOTE_ADMIN_ID,proxySecret:process.env.MARKBOT_REMOTE_PROXY_SECRET};
     requireThat(request.method==='GET'&&canViewRemote(request.headers,config),'REMOTE_VIEW_FORBIDDEN',403);
     const actor=await one(m.db,"SELECT id,name,role FROM users WHERE id=$1 AND active=true AND role='ADMIN'",[config.adminId]);
-    requireThat(actor,'REMOTE_VIEW_UNAVAILABLE',403);return actor as Actor;
+    requireThat(actor,'REMOTE_VIEW_UNAVAILABLE',403);security.account(actor.id,false,new URL(request.url).pathname);return actor as Actor;
   };
   const overviewActor=(request:Request)=>process.env.MARKBOT_REMOTE_HOST&&request.headers.get('host')===process.env.MARKBOT_REMOTE_HOST?remoteActor(request):auth(request);
   // Authenticate before taking a read snapshot. Nested primary-pool acquisition
@@ -71,28 +82,40 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
     if(key===null)return execute(actor); // compatibility for existing API clients
     return commands.dispatch(actor.id,key,{name:`${request.method} ${new URL(request.url).pathname}`,payload,execute:()=>execute(actor)});
   };
-  const app = new Elysia()
-    .onRequest(({request})=>{if(new URL(request.url).pathname.startsWith("/v1/")){if(["GET","HEAD"].includes(request.method))workload.queries++;else workload.commands++;}})
-    .use(
-      swagger({
-        path: "/docs",
-        documentation: {
-          info: { title: "MarkBot v6.0 – Sandbox", version: "0.1.0" },
-          components: {
-            securitySchemes: { bearerAuth: { type: "http", scheme: "bearer" } },
-          },
-          security: [{ bearerAuth: [] }],
-        },
-      }),
-    )
+  const app = new Elysia({serve:{maxRequestBodySize:17*1024*1024,idleTimeout:15}})
+    .onRequest(async({request,set})=>{
+      set.headers["x-content-type-options"]="nosniff";
+      set.headers["x-frame-options"]="DENY";
+      set.headers["referrer-policy"]="no-referrer";
+      set.headers["permissions-policy"]="camera=(), microphone=(), geolocation=()";
+      set.headers["cross-origin-resource-policy"]="same-origin";
+      const path=new URL(request.url).pathname;
+      if(path.startsWith("/v1/")||path.startsWith("/webhooks/")||path.startsWith("/r/"))set.headers["cache-control"]="private, no-store";
+      security.admit(request,peer(request));
+      if(path.startsWith("/v1/")){if(["GET","HEAD"].includes(request.method))workload.queries++;else workload.commands++;}
+      // Authenticate mutations before the framework allocates/parses a body.
+      if(path.startsWith("/v1/")&&!path.startsWith("/v1/local/")&&!["GET","HEAD","OPTIONS"].includes(request.method))await auth(request);
+    })
+    .onParse(async({request},contentType)=>{
+      if(contentType==="application/json"||contentType.endsWith("+json")){
+        const bytes=await readBoundedBody(request,256*1024);
+        if(!bytes.length)return null;
+        let body:unknown;try{body=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));}catch{throw new DomainError("INVALID_INPUT",400);}
+        checkJsonShape(body);return body;
+      }
+      if(contentType==="multipart/form-data"&&new URL(request.url).pathname==="/v1/media")return undefined;
+      if(request.body)throw new DomainError("UNSUPPORTED_CONTENT_TYPE",415);
+    })
     .onError(({ error, set, code }) => {
-      if (error instanceof DomainError) {
-        set.status = error.status;
-        return { error: error.code };
+      const domain=error instanceof DomainError?error:code==="PARSE"&&error.cause instanceof DomainError?error.cause:null;
+      if (domain) {
+        set.status = domain.status;
+        if(domain.status===429)set.headers["retry-after"]="1";
+        return { error: domain.code };
       }
       if (error instanceof z.ZodError) {
         set.status = 400;
-        return { error: "INVALID_INPUT", issues: error.issues };
+        return { error: "INVALID_INPUT" };
       }
       if(code==="NOT_FOUND"){set.status=404;return {error:"NOT_FOUND"};}
       if(code==="PARSE"||code==="VALIDATION"){set.status=400;return {error:"INVALID_INPUT"};}
@@ -188,17 +211,18 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
     .post("/v1/local/session", async ({request}) => {
       requireThat(localHost(request) && request.headers.get("x-markbot-onboarding") === "1", "LOCAL_QR_DISABLED", 403);
       let token=cookieToken(request);
-      if(token){try{await m.actor(token);}catch{token=undefined;}}
-      if(!token){const u=await m.createUser("Administrador WhatsApp local","ADMIN");token=u.token;}
+      if(token){try{await m.actor(token,true);}catch{token=undefined;}}
+      if(!token){const u=await m.createUser("Administrador WhatsApp local","ADMIN",undefined,new Date(Date.now()+604800000).toISOString());token=u.token;}
+      else await m.db.query("UPDATE users SET session_expires_at=now()+interval '7 days' WHERE token_hash=$1 AND session_expires_at>now()",[hash(token)]);
       return new Response(JSON.stringify({ok:true}),{headers:{"Content-Type":"application/json","Cache-Control":"no-store","Set-Cookie":"markbot_local="+token+"; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800"}});
     })
     .post("/v1/local/qr", async ({request}) => {
       requireThat(localHost(request) && request.headers.get("x-markbot-onboarding") === "1", "LOCAL_QR_DISABLED", 403);
       let token = cookieToken(request);
       let actor: Actor | undefined;
-      if(token) { try { actor = await m.actor(token); } catch { token = undefined; } }
+      if(token) { try { actor = await m.actor(token,true); } catch { token = undefined; } }
       if(!actor){
-        const u = await m.createUser("Administrador WhatsApp local", "ADMIN");
+        const u = await m.createUser("Administrador WhatsApp local", "ADMIN",undefined,new Date(Date.now()+604800000).toISOString());
         token = u.token;
         actor = {id:u.id,name:u.name,role:u.role};
       }
@@ -213,7 +237,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
     .post("/v1/local/logout", async ({request}) => {
       requireThat(localHost(request) && request.headers.get("x-markbot-onboarding") === "1", "FORBIDDEN",403);
       const token = cookieToken(request);
-      if(token){const actor = await m.actor(token);await connector.disconnect(actor);}
+      if(token){const actor = await m.actor(token,true);try{await connector.disconnect(actor);}finally{await m.db.query("UPDATE users SET session_expires_at=now(),token_hash=$2 WHERE id=$1 AND token_hash=$3",[actor.id,hash(randomUUID()+randomUUID()),hash(token)]);}}
       return new Response(JSON.stringify({ok:true}),{headers:{"Content-Type":"application/json","Set-Cookie":"markbot_local=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"}});
     })
     .get("/v1/connector/whatsapp", async ({request}) => {const actor=await auth(request);return {...connector.status(actor),saved:await connector.hasSaved(actor),connections:await connector.list(actor)};})
@@ -582,7 +606,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       );
       return Object.fromEntries(results);});
     })
-    .get("/v1/operator/infrastructure",async({request})=>{m.role(await auth(request),"OPERATOR");return {workload,primarySql:m.db.metrics??null,readSide:await reads?.status()??{configured:false},queues:await jobs?.status()??null,deadLetter:await jobs?.failed()??[],failures:await all(m.db,"SELECT id,queue,kind,attempts,error_class,created_at,retried_at FROM job_failures ORDER BY created_at DESC LIMIT 50")}})
+    .get("/v1/operator/infrastructure",async({request})=>{m.role(await auth(request),"OPERATOR");return {workload,security:security.metrics,primarySql:m.db.metrics??null,readSide:await reads?.status()??{configured:false},queues:await jobs?.status()??null,deadLetter:await jobs?.failed()??[],failures:await all(m.db,"SELECT id,queue,kind,attempts,error_class,created_at,retried_at FROM job_failures ORDER BY created_at DESC LIMIT 50")}})
     .post("/v1/operator/jobs/retry",async({request,body})=>command(request,body,async a=>{m.role(a,"OPERATOR");requireThat(jobs,"QUEUES_DISABLED",503);const b=z.object({queue:z.enum(["market","whatsapp"]),jobId:z.string().min(1).max(200)}).parse(body);return jobs.retry(b.queue,b.jobId)}))
     .post("/v1/operator/destinations/:id/verify", async ({ request, params }) =>
       command(request,null,a=>m.verifyDestination(a,sid.parse(params.id))),
@@ -652,11 +676,10 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
     .post(
       "/webhooks/payments",
       async ({ request }) => {
-        const bytes = new Uint8Array(await request.arrayBuffer());
-        requireThat(bytes.length <= 1000000, "PAYLOAD_TOO_LARGE", 413);
+        const bytes = await readBoundedBody(request,1000000);
         const secret =
           request.headers.get("x-webhook-secret") ??
-          new URL(request.url).searchParams.get("webhookSecret") ??
+          (process.env.MARKBOT_ALLOW_QUERY_WEBHOOK_SECRET==="true"?new URL(request.url).searchParams.get("webhookSecret"):null) ??
           "";
         return abacate.acceptWebhook(
           bytes,
@@ -672,7 +695,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       if (
         secret &&
         query["hub.mode"] === "subscribe" &&
-        query["hub.verify_token"] === secret
+        typeof query["hub.verify_token"]==="string"&&secureEqual(query["hub.verify_token"],secret)
       )
         return new Response(query["hub.challenge"] ?? "");
       set.status = 403;
@@ -685,8 +708,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
           set.status = 503;
           return { error: "WEBHOOK_NOT_CONFIGURED" };
         }
-        const bytes = new Uint8Array(await request.arrayBuffer());
-        requireThat(bytes.length <= 1000000, "PAYLOAD_TOO_LARGE", 413);
+        const bytes = await readBoundedBody(request,1000000);
         return new MetaDM(m, metaConfig()).accept(
           bytes,
           request.headers.get("x-hub-signature-256") ?? "",
