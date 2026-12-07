@@ -1,7 +1,10 @@
 # Optional production overlay; no host socket or TCP port exposed.
 services:
   clamav:
-    image: clamav/clamav:1.5
+    image: markbot-clamav:latest
+    build:
+      context: .
+      dockerfile: infra/clamav/Dockerfile
     mem_limit: 4g
     security_opt: ["no-new-privileges:true"]
     networks: [scanner-update]

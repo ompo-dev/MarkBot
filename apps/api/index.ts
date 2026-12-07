@@ -28,6 +28,8 @@ import {adminDashboardPage,advertiserDashboardPage} from "../../services/dashboa
 import {RequestSecurity,readBoundedBody,checkJsonShape,secureEqual} from "../../services/request-security";
 import {DistributedAdmission} from "../../services/distributed-admission";
 import {SecurityAlerts} from "../../services/security-alerts";
+import {assertProductionSecurity} from "../../services/deployment-security";
+const remoteReadRoutes=new Set(["/v1/dashboard/capabilities","/v1/owner/overview","/v1/owner/campaigns/:id/trace","/v1/dashboard/creative-media/:scope/:id/:ref","/v1/admin/overview","/v1/admin/destinations/:id/dashboard","/v1/advertiser/overview"]);
 export function buildApp(m: Market, connector = new ConnectionService(undefined,undefined,undefined,new DestinationStore(m.db)), lease?: WorkerLease, selfChat = new SelfChat(m,connector), reads?:ReadSide,jobs?:Jobs,security=new RequestSecurity(process.env.MARKBOT_MODE!=="test"),distributed?:DistributedAdmission) {
   const query=<T>(f:(model:Market)=>Promise<T>)=>reads?reads.run(db=>f(new Market(db,m.now,m.connector,m.inventoryMemo))):f(m);
   const workload={queries:0,commands:0};
@@ -71,10 +73,11 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
   };
   // Only the two dashboard queries may use the private, read-only preview identity.
   const remoteActor=async(request:Request):Promise<Actor>=>{
+    const existing=requestActors.get(request);if(existing)return existing;
     const config={host:process.env.MARKBOT_REMOTE_HOST,login:process.env.MARKBOT_REMOTE_VIEWER,adminId:process.env.MARKBOT_REMOTE_ADMIN_ID,proxySecret:process.env.MARKBOT_REMOTE_PROXY_SECRET};
     requireThat(request.method==='GET'&&canViewRemote(request.headers,config),'REMOTE_VIEW_FORBIDDEN',403);
     const actor=await one(m.db,"SELECT id,name,role FROM users WHERE id=$1 AND active=true AND role='ADMIN'",[config.adminId]);
-    requireThat(actor,'REMOTE_VIEW_UNAVAILABLE',403);security.account(actor.id,false,new URL(request.url).pathname);await distributed?.account(actor.id,false,new URL(request.url).pathname);return actor as Actor;
+    requireThat(actor,'REMOTE_VIEW_UNAVAILABLE',403);security.account(actor.id,false,new URL(request.url).pathname);await distributed?.account(actor.id,false,new URL(request.url).pathname);requestActors.set(request,actor as Actor);return actor as Actor;
   };
   const overviewActor=(request:Request)=>process.env.MARKBOT_REMOTE_HOST&&request.headers.get('host')===process.env.MARKBOT_REMOTE_HOST?remoteActor(request):auth(request);
   // Authenticate before taking a read snapshot. Nested primary-pool acquisition
@@ -120,6 +123,14 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       if(contentType==="multipart/form-data"&&new URL(request.url).pathname==="/v1/media")return undefined;
       if(request.body)throw new DomainError("UNSUPPORTED_CONTENT_TYPE",415);
     })
+    // Default-deny for matched private read routes, including new routes.
+    // Remote preview has a deliberately narrow, read-only allowlist.
+    .onBeforeHandle(async({request,route})=>{
+      if(!route.startsWith("/v1/")||!["GET","HEAD"].includes(request.method))return;
+      if(route==="/v1/remote/preview"){await remoteActor(request);return;}
+      if(remoteReadRoutes.has(route)&&process.env.MARKBOT_REMOTE_HOST&&request.headers.get("host")===process.env.MARKBOT_REMOTE_HOST){await remoteActor(request);return;}
+      await auth(request);
+    })
     .onError(({ error, set, code }) => {
       const domain=error instanceof DomainError?error:code==="PARSE"&&error.cause instanceof DomainError?error.cause:null;
       if (domain) {
@@ -152,7 +163,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
             "Content-Type": "text/html; charset=utf-8",
             "Cache-Control": "no-store",
             "Content-Security-Policy":
-              "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; frame-ancestors 'none'",
+              "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
             "X-Content-Type-Options": "nosniff",
           },
         }),
@@ -733,6 +744,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
   return app;
 }
 if (import.meta.main) {
+  assertProductionSecurity(process.env);
   const db = await openDb();
   const memo=new InventoryMemo(process.env.REDIS_URL);
   const m = new Market(db,undefined,undefined,memo);

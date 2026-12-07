@@ -1,0 +1,20 @@
+# Validation overlay only. All tags are separate from the running application.
+services:
+  postgres:
+    image: markbot-postgres:security-candidate
+  postgres-read:
+    image: markbot-postgres:security-candidate
+  redis:
+    image: markbot-redis:security-candidate
+  migrate:
+    image: markbot-api:security-candidate
+  api:
+    image: markbot-api:security-candidate
+  worker:
+    image: markbot-api:security-candidate
+  runner:
+    image: markbot-api:security-candidate
+  web:
+    image: markbot-web:security-candidate
+  clamav:
+    image: markbot-clamav:security-candidate

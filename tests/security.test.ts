@@ -20,6 +20,32 @@ beforeAll(async()=>{
 },30000);
 afterAll(async()=>{await db?.close()});
 const request=(path:string,token?:string,init:RequestInit={})=>new Request("http://localhost:3000"+path,{...init,headers:{...(token?{Authorization:"Bearer "+token}:{}),...init.headers}});
+test("all registered private routes reject anonymous requests by default",async()=>{
+ const app=buildApp(m,undefined,undefined,undefined,undefined,undefined,new RequestSecurity(false));
+ const routes=app.routes.filter(r=>r.path.startsWith("/v1/"));
+ expect(routes.length).toBeGreaterThan(50);
+ const cases=[];
+ for(const route of routes){
+  const path=route.path.replace(/:ref\b/g,"a".repeat(64)).replace(/:scope\b/g,"campaign").replace(/:\w+/g,id());
+  const res=await app.handle(request(path,undefined,{method:route.method}));
+  expect([401,403]).toContain(res.status);
+  expect(res.headers.get("cache-control")).toContain("no-store");
+  cases.push({method:route.method,path:route.path,status:res.status});
+ }
+ console.log("Private-route authorization coverage:",cases.length);
+});
+test("every registered private mutation rejects cross-origin browser requests",async()=>{
+ const app=buildApp(m,undefined,undefined,undefined,undefined,undefined,new RequestSecurity(false));
+ const routes=app.routes.filter(r=>r.path.startsWith("/v1/")&&!["GET","HEAD","OPTIONS"].includes(r.method));
+ const before=await one(db,"SELECT count(*)::int AS n FROM audit");
+ for(const route of routes){
+  const path=route.path.replace(/:ref\b/g,"a".repeat(64)).replace(/:\w+/g,id());
+  const response=await app.handle(request(path,a.token,{method:route.method,headers:{Origin:"https://fixture.invalid","Sec-Fetch-Site":"cross-site","Content-Type":"application/json"},body:"{}"}));
+  expect(response.status).toBe(403);
+ }
+ expect(await one(db,"SELECT count(*)::int AS n FROM audit")).toEqual(before);
+ console.log("Cross-origin mutation coverage:",routes.length);
+});
 test("private API responses carry no-store and browser security headers",async()=>{
  const res=await buildApp(m).handle(request("/v1/me",a.token));
  expect(res.status).toBe(200);

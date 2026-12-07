@@ -1,4 +1,6 @@
-FROM oven/bun:1 AS backend
+FROM oven/bun:1-alpine AS backend
+USER root
+RUN apk upgrade --no-cache
 WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile

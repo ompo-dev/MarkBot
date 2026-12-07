@@ -3,7 +3,10 @@ services:
   postgres:
     networks: [data]
     security_opt: ["no-new-privileges:true"]
-    image: postgres:17-alpine
+    image: markbot-postgres:latest
+    build:
+      context: .
+      dockerfile: infra/postgres/Dockerfile
     entrypoint: ["/bin/sh","/etc/markbot/primary.sh"]
     environment:
       POSTGRES_DB: markbot_app
@@ -21,7 +24,7 @@ services:
   postgres-read:
     networks: [data]
     security_opt: ["no-new-privileges:true"]
-    image: postgres:17-alpine
+    image: markbot-postgres:latest
     entrypoint: ["/bin/sh","/etc/markbot/replica.sh"]
     environment:
       MARKBOT_REPLICATION_DB_PASSWORD: ${MARKBOT_REPLICATION_DB_PASSWORD:?Run docker-local.cmd first}
@@ -42,7 +45,10 @@ services:
   redis:
     networks: [data]
     security_opt: ["no-new-privileges:true"]
-    image: redis:8-alpine
+    image: markbot-redis:latest
+    build:
+      context: .
+      dockerfile: infra/redis/Dockerfile
     command: ["redis-server","--appendonly","yes","--appendfsync","everysec","--maxmemory-policy","noeviction","--requirepass","${REDIS_PASSWORD:?Run docker-local.cmd first}"]
     environment:
       REDISCLI_AUTH: ${REDIS_PASSWORD:?Run docker-local.cmd first}

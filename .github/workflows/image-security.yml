@@ -11,15 +11,15 @@ jobs:
       matrix:
         include:
           - image: markbot-api:ci
-            build: docker build -t markbot-api:ci .
+            build: docker build --pull -t markbot-api:ci .
           - image: markbot-web:ci
-            build: docker build -f apps/web/Dockerfile -t markbot-web:ci .
-          - image: postgres:17-alpine
-            build: docker pull postgres:17-alpine
-          - image: redis:8-alpine
-            build: docker pull redis:8-alpine
-          - image: clamav/clamav:1.5
-            build: docker pull clamav/clamav:1.5
+            build: docker build --pull -f apps/web/Dockerfile -t markbot-web:ci .
+          - image: markbot-postgres:ci
+            build: docker build --pull -f infra/postgres/Dockerfile -t markbot-postgres:ci .
+          - image: markbot-redis:ci
+            build: docker build --pull -f infra/redis/Dockerfile -t markbot-redis:ci .
+          - image: markbot-clamav:ci
+            build: docker build --pull -f infra/clamav/Dockerfile -t markbot-clamav:ci .
     steps:
       - uses: actions/checkout@v4
         with:
