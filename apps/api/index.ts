@@ -27,9 +27,12 @@ import {InventoryMemo} from "../../packages/pricing/cache";
 import {adminDashboardPage,advertiserDashboardPage} from "../../services/dashboard-page";
 import {RequestSecurity,readBoundedBody,checkJsonShape,secureEqual} from "../../services/request-security";
 import {DistributedAdmission} from "../../services/distributed-admission";
+import {SecurityAlerts} from "../../services/security-alerts";
 export function buildApp(m: Market, connector = new ConnectionService(undefined,undefined,undefined,new DestinationStore(m.db)), lease?: WorkerLease, selfChat = new SelfChat(m,connector), reads?:ReadSide,jobs?:Jobs,security=new RequestSecurity(process.env.MARKBOT_MODE!=="test"),distributed?:DistributedAdmission) {
   const query=<T>(f:(model:Market)=>Promise<T>)=>reads?reads.run(db=>f(new Market(db,m.now,m.connector,m.inventoryMemo))):f(m);
   const workload={queries:0,commands:0};
+  const alerts=new SecurityAlerts();
+  const securitySnapshot=()=>({...security.metrics,distributed:distributed?.metrics??null});
   const chat = new Chat(m);
   const abacate = new AbacateSandbox(m);
   const publicationLab = new PublicationLab(m,connector);
@@ -96,6 +99,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       const path=new URL(request.url).pathname;
       if(path.startsWith("/v1/")||path.startsWith("/webhooks/")||path.startsWith("/r/"))set.headers["cache-control"]="private, no-store";
       security.admit(request,peer(request));
+      alerts.sample(securitySnapshot());
       if(path.startsWith("/v1/")||path.startsWith("/webhooks/")||path.startsWith("/r/")){
         await distributed?.take("global",4000,5000);
         if(path.startsWith("/v1/local/"))await distributed?.take("onboarding",2,20);
@@ -616,7 +620,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       );
       return Object.fromEntries(results);});
     })
-    .get("/v1/operator/infrastructure",async({request})=>{m.role(await auth(request),"OPERATOR");return {workload,security:{...security.metrics,distributed:distributed?.metrics??null},primarySql:m.db.metrics??null,readSide:await reads?.status()??{configured:false},queues:await jobs?.status()??null,deadLetter:await jobs?.failed()??[],failures:await all(m.db,"SELECT id,queue,kind,attempts,error_class,created_at,retried_at FROM job_failures ORDER BY created_at DESC LIMIT 50")}})
+    .get("/v1/operator/infrastructure",async({request})=>{m.role(await auth(request),"OPERATOR");return {workload,security:{...securitySnapshot(),alerts:alerts.sample(securitySnapshot())},primarySql:m.db.metrics??null,readSide:await reads?.status()??{configured:false},queues:await jobs?.status()??null,deadLetter:await jobs?.failed()??[],failures:await all(m.db,"SELECT id,queue,kind,attempts,error_class,created_at,retried_at FROM job_failures ORDER BY created_at DESC LIMIT 50")}})
     .post("/v1/operator/jobs/retry",async({request,body})=>command(request,body,async a=>{m.role(a,"OPERATOR");requireThat(jobs,"QUEUES_DISABLED",503);const b=z.object({queue:z.enum(["market","whatsapp"]),jobId:z.string().min(1).max(200)}).parse(body);return jobs.retry(b.queue,b.jobId)}))
     .post("/v1/operator/destinations/:id/verify", async ({ request, params }) =>
       command(request,null,a=>m.verifyDestination(a,sid.parse(params.id))),

@@ -1,0 +1,35 @@
+name: Container security
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: markbot-api:ci
+            build: docker build -t markbot-api:ci .
+          - image: markbot-web:ci
+            build: docker build -f apps/web/Dockerfile -t markbot-web:ci .
+          - image: postgres:17-alpine
+            build: docker pull postgres:17-alpine
+          - image: redis:8-alpine
+            build: docker pull redis:8-alpine
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: ${{ matrix.build }}
+      # Immutable signed release v0.36.0; no deployment or repository secrets.
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          scan-type: image
+          image-ref: ${{ matrix.image }}
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          ignore-unfixed: false
+          exit-code: '1'
+          format: table
