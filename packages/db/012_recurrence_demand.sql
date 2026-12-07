@@ -18,3 +18,5 @@ CREATE INDEX IF NOT EXISTS proposals_offered_expiry_idx ON proposals(expires_at)
 CREATE INDEX IF NOT EXISTS proposals_held_expiry_idx ON proposals(hold_until) WHERE status='HELD';
 CREATE INDEX IF NOT EXISTS outbox_user_created_idx ON outbox(user_id,created_at DESC);
 CREATE INDEX IF NOT EXISTS campaigns_waiting_idx ON campaigns(id) WHERE status IN ('WAIT_ADMIN','QUOTE_READY');
+CREATE INDEX IF NOT EXISTS destinations_geo_legacy_idx ON destinations(mode) WHERE state='ACTIVE' AND geo_match IS NULL;
+CREATE INDEX IF NOT EXISTS campaigns_observed_demand_idx ON campaigns(mode,category,scheduled_at,created_at) WHERE status IN ('WAIT_ADMIN','QUOTE_READY','WAIT_PAYMENT','SCHEDULED','COMPLETED');

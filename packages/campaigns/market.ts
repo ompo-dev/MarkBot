@@ -42,6 +42,8 @@ const active = [
 const min = (...n: number[]) => Math.min(...n);
 const iso = (n: number) => new Date(n).toISOString();
 const mode = () => process.env.MARKBOT_MODE ?? "development";
+const localDay=new Intl.DateTimeFormat("en-CA",{timeZone:"America/Sao_Paulo",dateStyle:"short"});
+const localDateTime=new Intl.DateTimeFormat("pt-BR",{timeZone:"America/Sao_Paulo",year:"numeric",month:"numeric",day:"numeric",hour:"numeric",minute:"numeric",second:"numeric"});
 export class Market {
   constructor(
     public db: Database,
@@ -97,10 +99,9 @@ export class Market {
   ) {
     const notificationId=id();
     await q.query(
-      "INSERT INTO outbox(id,user_id,text,kind,proposal_id) VALUES($1,$2,$3,$4,$5)",
+      "WITH notification AS (INSERT INTO outbox(id,user_id,text,kind,proposal_id) VALUES($1,$2,$3,$4,$5) RETURNING id) INSERT INTO job_outbox(id,queue,kind) SELECT id,'whatsapp','flush' FROM notification ON CONFLICT DO NOTHING",
       [notificationId, user, text, kind, proposal ?? null],
     );
-    await q.query("INSERT INTO job_outbox(id,queue,kind) VALUES($1,'whatsapp','flush') ON CONFLICT DO NOTHING",[notificationId]);
   }
   async pricingConfig(q:Query,selectedVersion?:number){
     const version=selectedVersion??Number(process.env.MARKBOT_PRICING_VERSION??1);
@@ -112,11 +113,11 @@ export class Market {
   async proposalEvent(q:Query,pid:string,previous:string|null,next:string,actor:string|null,reason:string){
     await q.query("INSERT INTO proposal_events(id,proposal_id,actor_id,previous_status,next_status,reason,occurred_at,event_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(event_key) DO NOTHING",[id(),pid,actor,previous,next,reason,iso(this.now()),pid+":"+reason+":"+next]);
   }
-  async scheduleDelivery(q:Query,pid:string,slotAt:string){
+  async scheduleDelivery(q:Query,pid:string,slotAt:string,content?:Record<string,any>){
     const did=id();
     await q.query("INSERT INTO deliveries(id,proposal_id,status,publish_at) VALUES($1,$2,'SCHEDULED',$3)",[did,pid,slotAt]);
-    const creative=await one(q,"SELECT r.content FROM proposals p JOIN creatives r ON r.id=p.revision_id WHERE p.id=$1",[pid]);
-    if(creative)await prepareTrackingLinks(q,did,creative.content);
+    const creative=content??(await one(q,"SELECT r.content FROM proposals p JOIN creatives r ON r.id=p.revision_id WHERE p.id=$1",[pid]))?.content;
+    if(creative)await prepareTrackingLinks(q,did,creative);
     return did;
   }
   async publicationPreview(a:Actor,pid:string){
@@ -506,21 +507,26 @@ export class Market {
       return { status: "CREATIVE_APPROVED" };
     });
   }
+  private eligibleRules(c:Row,d:Row,r:Row,now:number){
+    const at=time(c.scheduled_at),rules=r.rules as RuleSet;
+    return d.state==="ACTIVE"&&d.mode===c.mode&&!!d.verified_at&&!!d.authorized_at&&rules.categories.includes(c.category)&&geoMatches(c.geo,d.geo)&&localWindow(new Date(at),rules)&&at-now>=hours(rules.minNoticeHours);
+  }
+  private eligibleSlots(at:number,rules:RuleSet,reserved:Row[]){
+    let daily=0,weekly=0;
+    const day=localDay.format(at);
+    for(const p of reserved){
+      const t=time(p.slot_at),distance=Math.abs(t-at);
+      if(distance<hours(rules.gapHours))return false;
+      if(distance<hours(168)&&++weekly>=rules.weeklyLimit)return false;
+      if(localDay.format(t)===day&&++daily>=rules.dailyLimit)return false;
+    }
+    return true;
+  }
   async eligible(q: Query, c: Row, d: Row, r: Row,excludeProposal?:string) {
     const now = this.now(),
       at = time(c.scheduled_at),
       rules = r.rules as RuleSet;
-    if (
-      d.state !== "ACTIVE" ||
-      d.mode !== c.mode ||
-      !d.verified_at ||
-      !d.authorized_at ||
-      !rules.categories.includes(c.category) ||
-      !geoMatches(c.geo, d.geo) ||
-      !localWindow(new Date(at), rules) ||
-      at - now < hours(rules.minNoticeHours)
-    )
-      return false;
+    if(!this.eligibleRules(c,d,r,now))return false;
     if (d.mode === "SIMULATED") {
       const conn = await one(
         q,
@@ -534,45 +540,33 @@ export class Market {
       "SELECT slot_at FROM proposals WHERE destination_id=$1 AND (status=ANY($2::text[]) OR (status='OFFERED' AND campaign_id=$5 AND expires_at>$7)) AND slot_at BETWEEN $3 AND $4 AND ($6::text IS NULL OR id<>$6)",
       [d.id, active, iso(at - hours(168)), iso(at + hours(168)),c.id??"",excludeProposal??null,iso(now)],
     );
-    if (
-      reserved.some(
-        (p) => Math.abs(time(p.slot_at) - at) < hours(rules.gapHours),
-      )
-    )
-      return false;
-    const local = (t: number) =>
-      new Intl.DateTimeFormat("en-CA", {
-        timeZone: "America/Sao_Paulo",
-        dateStyle: "short",
-      }).format(t);
-    if (
-      reserved.filter((p) => local(time(p.slot_at)) === local(at)).length >=
-      rules.dailyLimit
-    )
-      return false;
-    if (
-      reserved.filter((p) => Math.abs(time(p.slot_at) - at) < hours(168))
-        .length >= rules.weeklyLimit
-    )
-      return false;
-    return true;
+    return this.eligibleSlots(at,rules,reserved);
+  }
+  private async candidateInventory(q:Query,c:Row,now:number,ids?:string[]){
+    // Fetch the effective rule and valid connection with each destination;
+    // no per-destination DB round trips.
+    return all(q,"SELECT d.*,r.id AS rule_id,r.rules AS rule_json,r.share_bps AS rule_share FROM destinations d JOIN LATERAL (SELECT id,rules,share_bps FROM destination_rules WHERE destination_id=d.id AND effective_at<=$4 ORDER BY version DESC LIMIT 1) r ON true WHERE d.state='ACTIVE' AND d.mode=$1 AND d.verified_at IS NOT NULL AND d.authorized_at IS NOT NULL AND ($2::text IS NULL OR d.id=$2) AND (geo_match IS NULL OR geo_match @> $3::jsonb) AND ($5::text[] IS NULL OR d.id=ANY($5::text[])) AND (d.mode<>'SIMULATED' OR EXISTS(SELECT 1 FROM connections k WHERE k.id=d.connection_id AND k.admin_id=d.admin_id AND k.state='SIMULATED')) AND (r.rules->'categories') @> $6::jsonb",[c.mode,c.target_destination_id??null,JSON.stringify(geoSearchKey(c.geo)),iso(now),ids??null,JSON.stringify([c.category])]);
+  }
+  private async eligibleInventory(q:Query,c:Row,inventory:Row[],now:number,existing?:Set<string>){
+    const at=time(c.scheduled_at);
+    const candidates=inventory.filter(d=>!existing?.has(d.id+":"+at)).map(d=>({d,r:{id:d.rule_id,rules:d.rule_json,share_bps:d.rule_share}})).filter(({d,r})=>this.eligibleRules(c,d,r,now));
+    if(!candidates.length)return [];
+    const reserved=await all(q,"SELECT destination_id,slot_at FROM proposals WHERE destination_id=ANY($1::text[]) AND (status=ANY($2::text[]) OR (status='OFFERED' AND campaign_id=$5 AND expires_at>$6)) AND slot_at BETWEEN $3 AND $4",[candidates.map(x=>x.d.id),active,iso(at-hours(168)),iso(at+hours(168)),c.id??"",iso(now)]);
+    const byDest=new Map<string,Row[]>();
+    for(const p of reserved){let list=byDest.get(p.destination_id);if(!list)byDest.set(p.destination_id,list=[]);list.push(p);}
+    return candidates.filter(({d,r})=>this.eligibleSlots(at,r.rules,byDest.get(d.id)??[]));
   }
   async estimateInventory(input:{category:string;geo:Record<string,string>;scheduledAt:string;desiredAudience?:number;budgetCents?:number;targetId?:string|null;creative?:{presentation?:string;format?:string;media?:unknown[]}}){
     const at=time(input.scheduledAt);
     if(!Number.isFinite(at)||at-this.now()<=hours(12))return {cost:0,coverage:0,count:0};
-    const c={category:input.category,geo:input.geo,scheduled_at:input.scheduledAt,mode:"SIMULATED"};
+    const c={category:input.category,geo:input.geo,scheduled_at:input.scheduledAt,mode:"SIMULATED",target_destination_id:input.targetId??null};
     const config=await this.pricingConfig(this.db);
-    const candidates=[];
-    for(const d of await all(this.db,"SELECT * FROM destinations WHERE state='ACTIVE' AND mode='SIMULATED' AND ($1::text IS NULL OR id=$1) AND (geo_match IS NULL OR geo_match @> $2::jsonb)",[input.targetId??null,JSON.stringify(geoSearchKey(input.geo))])){
-      if(!geoMatches(c.geo,d.geo))continue;
-      const r=await this.rule(this.db,d.id);
-      if(!r||!await this.eligible(this.db,c,d,r))continue;
-      candidates.push({d,r});
-    }
+    const now=this.now(),candidates=await this.eligibleInventory(this.db,c,await this.candidateInventory(this.db,c,now),now);
     const available=candidates.reduce((n,x)=>n+x.d.members,0);
     const demand=await observedDemand(this.db,c,available,input.desiredAudience??available,this.now());
     const scarcity=demand.scarcity;
-    const priced=candidates.map(({d,r})=>({d,price:config.version===2?quoteV2(d.members,r.share_bps,r.rules.minPayoutCents,pricingFactors(c.geo,at,this.now(),input.creative,scarcity,1),config.parameters):quote(d.members,c.geo,r.share_bps,r.rules.minPayoutCents)})).filter(x=>x.price.viable);
+    const factors=pricingFactors(c.geo,at,now,input.creative,scarcity,1);
+    const priced=candidates.map(({d,r})=>({d,price:config.version===2?quoteV2(d.members,r.share_bps,r.rules.minPayoutCents,factors,config.parameters):quote(d.members,c.geo,r.share_bps,r.rules.minPayoutCents)})).filter(x=>x.price.viable);
     if(config.version===2){
       const chosen=selectInventory(priced,input.budgetCents??100000000,input.desiredAudience??1000000,!input.desiredAudience);
       return {cost:chosen.cost,coverage:chosen.coverage,count:chosen.selected.length,optimal:chosen.optimal};
@@ -608,25 +602,24 @@ export class Market {
       // Auto-approval reserves inventory. Lock eligible destinations in stable
       // order after the campaign lock, just as manual approval does.
       const prepaid=c.mode==="SIMULATED"&&!!await one(q,"SELECT id FROM payments WHERE campaign_id=$1 AND upfront AND status='PAID'",[cid]);
-      const inventory=await all(q,"SELECT d.* FROM destinations d WHERE state='ACTIVE' AND mode=$1 AND ($2::text IS NULL OR d.id=$2) AND (geo_match IS NULL OR geo_match @> $3::jsonb)",[c.mode,c.target_destination_id??null,JSON.stringify(geoSearchKey(c.geo))]);
-      if(prepaid&&q.lockScopes)await q.lockScopes(inventory.map(d=>"destination:"+d.id));
+      let inventory=await this.candidateInventory(q,c,now);
+      if(prepaid&&q.lockScopes&&inventory.length){
+        const ids=inventory.map(d=>String(d.id));
+        await q.lockScopes(ids.map(d=>"destination:"+d));
+        inventory=await this.candidateInventory(q,c,now,ids);
+      }
       const prior=await all(q,"SELECT destination_id,slot_at FROM proposals WHERE campaign_id=$1 AND revision_id=$2",[cid,rev.id]);
       const existing=new Set(prior.map(p=>p.destination_id+":"+time(p.slot_at)));
       for(const occurrence of slots){
       const slotAt=occurrence.slot_at,at=time(slotAt),slotCampaign={...c,scheduled_at:slotAt};
       const slotBudget=Number(occurrence.budget_cents);
-      const candidates = [];
-      for (const d of inventory) {
-        if(existing.has(d.id+":"+at))continue;
-        if(!geoMatches(c.geo,d.geo))continue;
-        const r = await this.rule(q, d.id);
-        if (!r || !(await this.eligible(q, slotCampaign, d, r))) continue;
-        candidates.push({d,r});
-      }
+      const candidates=await this.eligibleInventory(q,slotCampaign,inventory,now,existing);
+      if(!candidates.length)continue;
       const available=candidates.reduce((n,x)=>n+x.d.members,0);
       const demand=await observedDemand(q,slotCampaign,available,c.desired_audience,now);
       const scarcity=demand.scarcity;
-      const priced=candidates.map(({d,r})=>({d,r,price:config.version===2?quoteV2(d.members,r.share_bps,r.rules.minPayoutCents,pricingFactors(c.geo,at,now,rev.content,scarcity,1),config.parameters):quote(d.members,c.geo,r.share_bps,r.rules.minPayoutCents)})).filter(x=>x.price.viable&&x.price.gross<=slotBudget);
+      const factors=pricingFactors(c.geo,at,now,rev.content,scarcity,1);
+      const priced=candidates.map(({d,r})=>({d,r,price:config.version===2?quoteV2(d.members,r.share_bps,r.rules.minPayoutCents,factors,config.parameters):quote(d.members,c.geo,r.share_bps,r.rules.minPayoutCents)})).filter(x=>x.price.viable&&x.price.gross<=slotBudget);
       priced.sort(
         (x, y) =>
           Number(y.d.category === c.category) -
@@ -644,7 +637,7 @@ export class Market {
           continue;
         const pid = id();
         await q.query(
-          "INSERT INTO proposals(id,campaign_id,destination_id,admin_id,revision_id,rules_id,consent_revision,connection_id,slot_at,members,gross_cents,share_bps,admin_cents,platform_cents,costs_cents,status,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'OFFERED',$16)",
+          "WITH inserted AS (INSERT INTO proposals(id,campaign_id,destination_id,admin_id,revision_id,rules_id,consent_revision,connection_id,slot_at,members,gross_cents,share_bps,admin_cents,platform_cents,costs_cents,status,expires_at,pricing_version,pricing_snapshot,approval_deadline,occurrence_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'OFFERED',$16,$17,$18,$16,$19) RETURNING id,members), snapshot AS (INSERT INTO audience_snapshots(id,proposal_id,members,stage,captured_at) SELECT $20,id,members,'OFFER',$21 FROM inserted ON CONFLICT(proposal_id,stage) DO NOTHING) INSERT INTO proposal_events(id,proposal_id,actor_id,previous_status,next_status,reason,occurred_at,event_key) SELECT $22,id,$23,NULL,'OFFERED','MATCHED',$21,$24 FROM inserted ON CONFLICT(event_key) DO NOTHING",
           [
             pid,
             cid,
@@ -662,11 +655,9 @@ export class Market {
             price.platform,
             price.cost,
             iso(min(now + hours(24), cutoff)),
+            config.version,JSON.stringify({members:d.members,category:c.category,geo:c.geo,slotAt,minimumPayoutCents:r.rules.minPayoutCents,parameters:config.parameters,...price,demand}),occurrence.id,id(),iso(now),id(),a.id,pid+":MATCHED:OFFERED",
           ],
         );
-        await q.query("UPDATE proposals SET pricing_version=$2,pricing_snapshot=$3,approval_deadline=$4,occurrence_id=$5 WHERE id=$1",[pid,config.version,JSON.stringify({members:d.members,category:c.category,geo:c.geo,slotAt,minimumPayoutCents:r.rules.minPayoutCents,parameters:config.parameters,...price,demand}),iso(min(now+hours(24),cutoff)),occurrence.id]);
-        await q.query("INSERT INTO audience_snapshots(id,proposal_id,members,stage,captured_at) VALUES($1,$2,$3,'OFFER',$4) ON CONFLICT(proposal_id,stage) DO NOTHING",[id(),pid,d.members,iso(now)]);
-        await this.proposalEvent(q,pid,null,"OFFERED",a.id,"MATCHED");
         if(r.rules.autoApprove===true&&prepaid){
           await q.query("UPDATE proposals SET status='HELD',decision_at=$2,hold_until=$3 WHERE id=$1",[pid,iso(now),iso(at-hours(4))]);
           await this.proposalEvent(q,pid,"OFFERED","HELD",d.admin_id,"AUTO_APPROVAL");
@@ -683,9 +674,7 @@ export class Market {
             " | " +
             rev.content.text +
             " | " +
-            new Date(at).toLocaleString("pt-BR", {
-              timeZone: "America/Sao_Paulo",
-            }) +
+            localDateTime.format(at) +
             " | " +
             brl(price.admin) +
             " (" +
@@ -1038,7 +1027,7 @@ export class Market {
       }
       const slots = await all(
         q,
-        "SELECT p.*,d.state,d.consent_revision AS current_revision FROM proposals p JOIN destinations d ON d.id=p.destination_id WHERE p.campaign_id=$1 AND p.status='PAYMENT_LOCK'",
+        "SELECT p.*,d.state,d.consent_revision AS current_revision,r.content FROM proposals p JOIN destinations d ON d.id=p.destination_id JOIN creatives r ON r.id=p.revision_id WHERE p.campaign_id=$1 AND p.status='PAYMENT_LOCK'",
         [p.campaign_id],
       );
       if (
@@ -1069,20 +1058,12 @@ export class Market {
         "UPDATE payments SET status='PAID',paid_at=$2 WHERE id=$1",
         [p.id, iso(this.now())],
       );
-      for (const s of slots) {
-        await q.query("UPDATE proposals SET status='BOOKED' WHERE id=$1", [
-          s.id,
-        ]);
-        await this.scheduleDelivery(q,s.id,s.slot_at);
-        await this.ledger(q, s.id, "SANDBOX_CASH", s.gross_cents, "paid:cash");
-        await this.ledger(
-          q,
-          s.id,
-          "CAMPAIGN_LIABILITY",
-          -s.gross_cents,
-          "paid:liability",
-        );
-      }
+      await q.query("UPDATE proposals SET status='BOOKED' WHERE id=ANY($1::text[])",[slots.map(s=>s.id)]);
+      for(const s of slots)await this.scheduleDelivery(q,s.id,s.slot_at,s.content);
+      await this.ledgerBatch(q,slots.flatMap(s=>[
+        {pid:s.id,account:"SANDBOX_CASH",amount:s.gross_cents,key:"paid:cash"},
+        {pid:s.id,account:"CAMPAIGN_LIABILITY",amount:-s.gross_cents,key:"paid:liability"}
+      ]));
       await q.query("UPDATE campaigns SET status='SCHEDULED' WHERE id=$1", [
         p.campaign_id,
       ]);
@@ -1100,6 +1081,10 @@ export class Market {
       "INSERT INTO ledger(id,proposal_id,account,amount_cents,event_key) VALUES($1,$2,$3,$4,$5) ON CONFLICT(event_key) DO NOTHING",
       [id(), pid, account, amount, pid + ":" + key],
     );
+  }
+  private async ledgerBatch(q:Query,entries:{pid:string;account:string;amount:number;key:string}[]){
+    if(!entries.length)return;
+    await q.query("INSERT INTO ledger(id,proposal_id,account,amount_cents,event_key) SELECT id,pid,account,amount,event_key FROM jsonb_to_recordset($1::jsonb) AS x(id text,pid text,account text,amount integer,event_key text) ON CONFLICT(event_key) DO NOTHING",[JSON.stringify(entries.map(e=>({id:id(),pid:e.pid,account:e.account,amount:e.amount,event_key:e.pid+":"+e.key})))]);
   }
   async refund(q: Query, p: Row, did: string) {
     await q.query(
@@ -1289,34 +1274,18 @@ export class Market {
         "SELECT p.*,l.id AS delivery_id,l.evidence,pay.upfront FROM deliveries l JOIN proposals p ON p.id=l.proposal_id JOIN payments pay ON pay.campaign_id=p.campaign_id WHERE l.status='PUBLISHED' AND l.dispute_until<=$1",
         [now],
       );
+      // Bound statement payload while settling in the same atomic transaction.
+      for(let start=0;start<settle.length;start+=500){
+        const batch=settle.slice(start,start+500);
+        await this.ledgerBatch(q,batch.flatMap(p=>[
+          {pid:p.id,account:"CAMPAIGN_LIABILITY",amount:p.gross_cents,key:"settled:liability"},
+          {pid:p.id,account:"ADMIN:"+p.admin_id,amount:-p.admin_cents,key:"settled:admin"},
+          {pid:p.id,account:"PLATFORM_REVENUE",amount:-p.platform_cents,key:"settled:platform"}
+        ]));
+        await q.query("UPDATE deliveries SET status='SETTLED' WHERE id=ANY($1::text[])",[batch.map(p=>p.delivery_id)]);
+        await q.query("UPDATE proposals SET status='SETTLED' WHERE id=ANY($1::text[])",[batch.map(p=>p.id)]);
+      }
       for (const p of settle) {
-        await this.ledger(
-          q,
-          p.id,
-          "CAMPAIGN_LIABILITY",
-          p.gross_cents,
-          "settled:liability",
-        );
-        await this.ledger(
-          q,
-          p.id,
-          "ADMIN:" + p.admin_id,
-          -p.admin_cents,
-          "settled:admin",
-        );
-        await this.ledger(
-          q,
-          p.id,
-          "PLATFORM_REVENUE",
-          -p.platform_cents,
-          "settled:platform",
-        );
-        await q.query("UPDATE deliveries SET status='SETTLED' WHERE id=$1", [
-          p.delivery_id,
-        ]);
-        await q.query("UPDATE proposals SET status='SETTLED' WHERE id=$1", [
-          p.id,
-        ]);
         if(p.admin_cents>0&&p.upfront&&p.evidence?.mode==="SIMULATED"&&await one(q,"SELECT admin_id FROM admin_pix_settings WHERE admin_id=$1",[p.admin_id])){
           await q.query("INSERT INTO payouts(id,admin_id,amount_cents,status,request_key) VALUES($1,$2,$3,'SANDBOX_PAID',$4) ON CONFLICT(request_key) DO NOTHING",[id(),p.admin_id,p.admin_cents,"publication:"+p.id]);
           await this.event(q,p.admin_id,"AUTOMATIC_SANDBOX_PAYOUT",p.id);

@@ -157,13 +157,14 @@ export function geoSearchKey(geo: Geo) {
 }
 export const hours = (n: number) => n * 3600000;
 export const time = (v: string | Date) => new Date(v).getTime();
-export function localWindow(at: Date, rules: Rules) {
-  const parts = new Intl.DateTimeFormat("en-US", {
+const localWindowFormatter = new Intl.DateTimeFormat("en-US", {
     timeZone: "America/Sao_Paulo",
     weekday: "short",
     hour: "numeric",
     hourCycle: "h23",
-  }).formatToParts(at);
+});
+export function localWindow(at: Date, rules: Rules) {
+  const parts = localWindowFormatter.formatToParts(at);
   const day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(
     parts.find((x) => x.type === "weekday")!.value,
   );

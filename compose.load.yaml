@@ -61,6 +61,7 @@ services:
       - ./scripts/load-adversarial.ts:/app/scripts/load-adversarial.ts:ro
       - ./scripts/load-queue-test.ts:/app/scripts/load-queue-test.ts:ro
       - ./scripts/load-contention.ts:/app/scripts/load-contention.ts:ro
+      - ./scripts/load-matching-wide.ts:/app/scripts/load-matching-wide.ts:ro
       - ./packages:/app/packages:ro
       - ./services:/app/services:ro
       - ./apps/api:/app/apps/api:ro

@@ -54,10 +54,8 @@ export function quote(
     viable: admin >= minPayoutCents && platform - cost >= 200,
   };
 }
-export const brl = (n: number) =>
-  new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(
-    n / 100,
-  );
+const currencyFormatter=new Intl.NumberFormat("pt-BR",{style:"currency",currency:"BRL"});
+export const brl = (n: number) => currencyFormatter.format(n/100);
 export const pricingV2={baseCentsPerThousand:15000,maxPremiumBps:7000,weights:{geo:3000,category:2000,scarcity:2000,time:1500,urgency:1000,complexity:500},fixedCents:150,variableBps:600,contributionCents:200};
 export type PricingFactors=Record<keyof typeof pricingV2.weights,number>;
 export type PricingParameters=typeof pricingV2;
@@ -77,7 +75,8 @@ export function quoteV2(members:number,shareBps:number,minPayoutCents:number,fac
   while(split(gross).admin<minPayoutCents||split(gross).contribution<p.contributionCents)gross++;
   return {gross,...split(gross),shareBps,floor,viable:true,version:2,score,premiumBps,factors:{...factors},parameters:p};
 }
+const hourFormatter=new Intl.DateTimeFormat("en-GB",{timeZone:"America/Sao_Paulo",hour:"2-digit",hourCycle:"h23"});
 export function pricingFactors(geo:Geo,scheduledAt:number,now:number,creative?:{presentation?:string;format?:string;media?:unknown[]},scarcity=0,categoryPrecision=0):PricingFactors{
-  const hour=Number(new Intl.DateTimeFormat("en-GB",{timeZone:"America/Sao_Paulo",hour:"2-digit",hourCycle:"h23"}).format(new Date(scheduledAt)));
+  const hour=Number(hourFormatter.format(new Date(scheduledAt)));
   return {geo:geo.street?1:geo.neighborhood?.85:geo.city?.65:geo.state?.35:geo.country?.15:geo.continent?.05:0,category:categoryPrecision,scarcity,time:hour>=18&&hour<22?1:hour>=8&&hour<18?.5:0,urgency:Math.max(0,Math.min(1,1-(scheduledAt-now)/86400000/3)),complexity:creative?.format==="CAROUSEL"||creative?.presentation==="CAROUSEL"?1:creative?.presentation==="VIDEO"?.8:creative?.media?.length?.5:creative?.presentation==="LIST"?.3:creative?.presentation==="BUTTONS"||creative?.presentation==="CTA"?.2:0};
 }

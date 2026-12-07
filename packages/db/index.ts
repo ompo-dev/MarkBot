@@ -23,7 +23,7 @@ export async function openDb(
   const url = opts.url ?? process.env.DATABASE_URL;
   let db: Database;
   const metrics={reads:0,writes:0,other:0,globalTx:0,scopedTx:0,poolWaitMs:0,lockWaitMs:0,poolWaitMaxMs:0,lockWaitMaxMs:0};
-  const count=(sql:string)=>{const first=sql.trim().split(/\s+/,1)[0].toUpperCase();if(first==="SELECT")metrics.reads++;else if(["INSERT","UPDATE","DELETE","MERGE"].includes(first))metrics.writes++;else metrics.other++;};
+  const count=(sql:string)=>{const first=sql.trim().split(/\s+/,1)[0].toUpperCase();if(first==="SELECT")metrics.reads++;else if(["INSERT","UPDATE","DELETE","MERGE"].includes(first)||first==="WITH"&&/\b(INSERT|UPDATE|DELETE|MERGE)\b/i.test(sql))metrics.writes++;else metrics.other++;};
   if (url) {
     const pool = new Pool({ connectionString: url });
     const query: Query["query"] = async (sql, params = []) =>{count(sql);return pool.query(sql, params);};

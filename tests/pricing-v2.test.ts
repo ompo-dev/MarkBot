@@ -21,3 +21,18 @@ test("inventory optimizer beats greedy and selects deterministic minimum-cost re
   const target=selectInventory([...rows,{d:{id:"D",members:10},price:{gross:9}}],10,10,false);
   expect(target.selected.map(x=>x.d.id)).toEqual(["D"]);
 });
+test("linear frontier equals exhaustive allocation on deterministic small markets",()=>{
+ let seed=721;const rand=(n:number)=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed%n};
+ for(let trial=0;trial<150;trial++){
+  const rows=Array.from({length:9},(_,i)=>({d:{id:String(i),members:1+rand(40)},price:{gross:1+rand(50)}}));
+  const budget=1+rand(160),desired=1+rand(140);
+  const feasible=Array.from({length:1<<rows.length},(_,mask)=>rows.reduce((s,r,i)=>(mask&(1<<i))?{cost:s.cost+r.price.gross,reach:s.reach+r.d.members}:s,{cost:0,reach:0})).filter(s=>s.cost<=budget);
+  for(const maximize of [true,false]){
+   const targets=feasible.filter(s=>s.reach>=desired);
+   const best=(!maximize&&targets.length?targets.sort((a,b)=>a.cost-b.cost||b.reach-a.reach):feasible.sort((a,b)=>b.reach-a.reach||a.cost-b.cost))[0];
+   const actual=selectInventory(rows,budget,desired,maximize);
+   expect(actual.optimal).toBe(true);expect(actual.cost).toBe(best.cost);expect(actual.coverage).toBe(best.reach);
+   expect(actual.selected.reduce((n,x)=>n+x.price.gross,0)).toBe(actual.cost);
+  }
+ }
+});

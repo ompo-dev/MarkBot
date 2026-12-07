@@ -4,6 +4,7 @@ import type {Actor} from "../packages/campaigns/market";
 
 export async function prepareTrackingLinks(q:Query,deliveryId:string,creative:{link?:string;cardLinks?:string[];format?:string;media?:unknown[]}){
   const urls=creative.cardLinks?.length?creative.cardLinks:creative.link?(creative.format==="CAROUSEL"?(creative.media??[]).map(()=>creative.link!):[creative.link]):[];
+  if(!urls.length)return [];
   for(const [index,url] of urls.entries()){
     const parsed=new URL(url);
     requireThat(parsed.protocol==="https:"&&!parsed.username&&!parsed.password,"INVALID_TRACKING_DESTINATION");
