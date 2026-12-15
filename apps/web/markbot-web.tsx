@@ -86,7 +86,7 @@ function App(){
  if(!cloud&&!ready)return <div className="markbot-loading">{error?<>{errorBox(error)}<Button onClick={()=>void prepare()}>Tentar novamente</Button></>:<Spinner size="lg" label="Carregando"/>}</div>;
  const activeApi=remote?remoteApi:api;
  return <div id="workspace" className="markbot-app-frame">
- <SettingsPageFrame heading={<h1 className="settings-page-title" tabIndex={-1}>MarkBot</h1>} sectionsHidden onMounts={setMounts} onEscape={()=>{}}/>
+ <SettingsPageFrame heading={<h1 className="settings-page-title" tabIndex={-1}><img className="mb-brand-lockup" src="/markbot-logo.svg" alt="MarkBot" width={110} height={32}/></h1>} sectionsHidden onMounts={setMounts} onEscape={()=>{}}/>
  <SettingsDialogShell open page={mounts} title="MarkBot" description="Conecte seu WhatsApp para acessar o MarkBot." contentKey="whatsapp" sidebar={null}><WhatsApp api={activeApi} readOnly={remote}/></SettingsDialogShell></div>;
 }
 export async function mountMarkBot(){await loadLocale("pt");const host=document.getElementById("markbot-root");if(!host)throw Error("Missing app mount");createRoot(host).render(<TextProvider locale="pt" formatLocale="pt-BR"><App/></TextProvider>);}

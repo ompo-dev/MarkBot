@@ -181,6 +181,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
     )
     .get("/ui.js",async()=>new Response(await readFile(resolve("apps/web/dist/ui.js")),{headers:{"Content-Type":"text/javascript; charset=utf-8"}}))
     .get("/markbot-icon.svg",async()=>new Response(await readFile(resolve("apps/web/dist/markbot-icon.svg")),{headers:{"Content-Type":"image/svg+xml","Cache-Control":"public, max-age=3600"}}))
+    .get("/markbot-logo.svg",async()=>new Response(await readFile(resolve("apps/web/dist/markbot-logo.svg")),{headers:{"Content-Type":"image/svg+xml","Cache-Control":"public, max-age=3600"}}))
     .get("/chunks/:file",async({params})=>{requireThat(/^[a-zA-Z0-9_-]+\.js$/.test(params.file),"NOT_FOUND",404);return new Response(await readFile(resolve("apps/web/dist/chunks/"+params.file)),{headers:{"Content-Type":"text/javascript; charset=utf-8"}})})
     .get(
       "/style.css",

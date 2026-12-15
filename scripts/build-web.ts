@@ -20,9 +20,9 @@ await writeFile(join(out,"assets","mock-creative-video.mp4"),Buffer.from("AAAAIG
 const files=["johnbot/src/brand/tokens.css","johnbot/src/brand/tokens-light.css","johnbot/src/styles/legacy.css","markbot-layout.css"];
 await writeFile(join(out,"style.css"),(await Promise.all(files.map(p=>readFile(join(root,p),"utf8")))).join("\n"));
 const html=await readFile(join(root,"index.html"),"utf8");
-await writeFile(join(out,"markbot-icon.svg"),await readFile(join(root,"markbot-icon.svg")));
+for(const name of ["markbot-icon.svg","markbot-logo.svg"])await writeFile(join(out,name),await readFile(join(root,name)));
 const version=async(name:string)=>createHash("sha256").update(await readFile(join(out,name))).digest("hex").slice(0,16);
-const buildVersion=createHash('sha256').update(html).update(await readFile(join(out,'markbot-icon.svg'))).update(await readFile(join(out,'style.css'))).update(result.outputs.map(x=>x.hash??x.path).sort().join('|')).update(await readFile(join(out,'ui.js'))).digest('hex');
+const buildVersion=createHash('sha256').update(html).update(await readFile(join(out,'markbot-icon.svg'))).update(await readFile(join(out,'markbot-logo.svg'))).update(await readFile(join(out,'style.css'))).update(result.outputs.map(x=>x.hash??x.path).sort().join('|')).update(await readFile(join(out,'ui.js'))).digest('hex');
 await writeFile(join(out,'build-version.json'),JSON.stringify({version:buildVersion}));
 await writeFile(join(out,"index.html"),html.replace('</head>',`<meta name="markbot-build" content="${buildVersion}"></head>`).replace('href="/style.css"',`href="/style.css?v=${await version("style.css")}"`).replace('src="/ui.js"',`src="/ui.js?v=${await version("ui.js")}"`));
 console.log("JohnBot UI built",result.outputs.length,"outputs;",result.outputs.find(x=>x.path.endsWith("ui.js"))?.size,"entry bytes");

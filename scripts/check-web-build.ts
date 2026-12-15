@@ -1,6 +1,6 @@
 import {stat,readFile} from 'node:fs/promises';
 const root='apps/web/dist';
-for(const name of ['index.html','ui.js','style.css','build-version.json']){
+for(const name of ['index.html','ui.js','style.css','build-version.json','markbot-icon.svg','markbot-logo.svg']){
  const file=await stat(root+'/'+name);
  if(!file.isFile()||file.size===0)throw Error('MISSING_BUILD_OUTPUT:'+name);
 }

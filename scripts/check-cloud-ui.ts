@@ -31,6 +31,8 @@ try{
  assert.equal(await page.locator(".integration-wizard-app").getAttribute("src"),"/markbot-icon.svg");
  assert.equal(await page.locator('link[rel="icon"]').getAttribute("href"),"/markbot-icon.svg");
  assert.equal((await page.request.get("http://127.0.0.1:39002/markbot-icon.svg")).status(),200);
+ assert.equal((await page.request.get("http://127.0.0.1:39002/markbot-logo.svg")).status(),200);
+ assert.equal(await page.locator(".mb-brand-lockup").evaluate((img:HTMLImageElement)=>img.complete&&img.naturalWidth>0),true);
  const checkbox=await page.locator(".mb-pair-consent .ui-checkbox").boundingBox(),copy=await page.locator(".mb-pair-consent>span:last-child").boundingBox();
  assert.ok(checkbox&&copy&&Math.abs(checkbox.y-copy.y)<=5&&copy.x-checkbox.x-checkbox.width>=6);
  await page.getByRole("checkbox",{name:/Sou titular da conta/}).check();
