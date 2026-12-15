@@ -3,23 +3,26 @@ import {createRoot} from "react-dom/client";
 import {TextProvider} from "./johnbot/src/components/atoms/text";
 import {loadLocale} from "./johnbot/src/i18n/lazy-catalogs";
 import {SettingsPageFrame,SettingsDialogShell,WhatsAppIntegrationPanel} from "./johnbot-screens";
-import {Button,Text,Alert,AlertContent,AlertTitle,AlertDescription,Spinner} from "./johnbot-ui-exports";
+import {Button,Text,Alert,AlertContent,AlertTitle,AlertDescription,Spinner,Skeleton} from "./johnbot-ui-exports";
 import {MarketplaceDashboard} from './marketplace-dashboard';
 
 const wa="/v1/connector/whatsapp";
 type Api=(path:string,method?:string,body?:unknown)=>Promise<any>;
 const failure=(e:unknown)=>e instanceof Error?e.message:String(e);
 const errorBox=(message:string)=>message?<Alert tone="danger" role="alert"><AlertContent><AlertTitle>Não foi possível concluir</AlertTitle><AlertDescription>{message}</AlertDescription></AlertContent></Alert>:null;
+function ConnectionSkeleton(){return <div className="mb-connection-skeleton" role="status" aria-label="Carregando conexão WhatsApp" aria-busy="true"><div className="mb-between" aria-hidden="true"><Skeleton className="mb-skeleton-logo"/><div className="mb-skeleton-copy"><Skeleton className="mb-skeleton-line"/><Skeleton className="mb-skeleton-line-short"/></div><Skeleton className="mb-skeleton-button"/></div><Skeleton className="mb-skeleton-account"/></div>}
 
 function WhatsApp({api,readOnly=false}:{api:Api;readOnly?:boolean}){
  const [metricsTarget,setMetricsTarget]=useState<HTMLDivElement|null>(null);
- const [s,setState]=useState<any>({enabled:false,connections:[]}),[pendingId,setPendingId]=useState<string|null>(null),[readError,setReadError]=useState(""),[error,setError]=useState(""),[busy,setBusy]=useState(false);
+ const [snapshot,setState]=useState<any>(null),[pendingId,setPendingId]=useState<string|null>(null),[readError,setReadError]=useState(""),[error,setError]=useState(""),[busy,setBusy]=useState(false);
+ const s=snapshot??{enabled:false,connections:[]};
+ const loading=snapshot===null&&!readError;
  const [qr,setQr]=useState<string|null>(null),qrRef=useRef<string|null>(null),running=useRef(false),mounted=useRef(true),action=useRef(false),generation=useRef(0),pendingRef=useRef<string|null>(null);
  const selectPending=(id:string|null)=>{pendingRef.current=id;setPendingId(id)};
  const refresh=useCallback(async()=>{
   if(running.current)return;running.current=true;const version=generation.current;
   const current=()=>mounted.current&&version===generation.current;
-  try{const v=await api(wa);if(!current())return;setState(v);setReadError("");
+  try{const v=await api(wa);if(!current())return;if(v.reason==="PERSISTENT_CONNECTOR_REQUIRED"){setReadError("Conector temporariamente indisponível. Tentando novamente…");return;}setState(v);setReadError("");
    const list:any[]=Array.isArray(v.connections)?v.connections:[v];
    const target=pendingRef.current;
    const active=target?list.find(c=>c.id===target):list.find(c=>c.status==="WAITING"||(c.status==="RECONNECTING"&&c.pairing));
@@ -34,7 +37,6 @@ function WhatsApp({api,readOnly=false}:{api:Api;readOnly?:boolean}){
  },[api,readOnly]);
  useEffect(()=>{mounted.current=true;const poll=()=>{if(!document.hidden&&!action.current)void refresh()};poll();const timer=setInterval(poll,1800);document.addEventListener("visibilitychange",poll);return()=>{mounted.current=false;generation.current++;clearInterval(timer);document.removeEventListener("visibilitychange",poll);if(qrRef.current){URL.revokeObjectURL(qrRef.current);qrRef.current=null;}};},[refresh]);
  async function run(fn:()=>Promise<unknown>){if(action.current||readOnly)return;action.current=true;generation.current++;setBusy(true);setError("");try{await fn();}catch(e){if(mounted.current)setError(failure(e));}finally{action.current=false;if(mounted.current){setBusy(false);void refresh();}}}
- if(!s)return <div className="markbot-loading">{readError?<>{errorBox(readError)}<Button onClick={()=>void refresh()}>Tentar novamente</Button></>:<Spinner label="Carregando" size="lg"/>}</div>;
  const list:any[]=Array.isArray(s.connections)?s.connections:[s];
  const linkedList=list.filter(c=>c.status==="CONNECTED"||(!c.pairing&&c.status!=="WAITING"&&c.status!=="FAILED"&&(c.saved||["PAUSED","RECONNECTING"].includes(c.status))));
  const connections=linkedList.map(c=>({workspaceId:c.id??"local",workspaceName:[c.accountName||"WhatsApp",c.maskedNumber?"("+c.maskedNumber+")":""].filter(Boolean).join(" "),state:c.status==="CONNECTED"?"connected":c.status==="PAUSED"?"paused":c.status==="RECONNECTING"?"reconnecting":"error"}));
@@ -45,12 +47,12 @@ function WhatsApp({api,readOnly=false}:{api:Api;readOnly?:boolean}){
 
  const connect=(resume:boolean,connectionId?:string)=>void run(()=>api(wa+"/link","POST",{consent:true,resume,...(connectionId?{connectionId}:{})}));
  const disconnect=(connectionId?:string)=>void run(async()=>{if(connectionId==="all"||sessionStorage.getItem("markbot-pair-consent")===connectionId)sessionStorage.removeItem("markbot-pair-consent");if(connectionId===pendingId||connectionId==="all")selectPending(null);await api(wa+"/disconnect","POST",connectionId?{connectionId}:{});});
- return <div className="mb-workspace-grid"><div className="mb-workspace-connection"><WhatsAppIntegrationPanel state={state} connections={connections} accounts={linkedList.map(c=>({workspaceId:c.id??"local",ownNumber:true}))} agents={[]} busy={busy||!s.enabled||readOnly} loadError={readError||null} onRetry={()=>void refresh()} link={link}
+ return <div className="mb-workspace-grid"><div className="mb-workspace-connection">{loading?<ConnectionSkeleton/>:snapshot===null?<div className="mb-section">{errorBox(readError)}<Button onClick={()=>void refresh()}>Tentar novamente</Button></div>:<WhatsAppIntegrationPanel state={state} connections={connections} accounts={linkedList.map(c=>({workspaceId:c.id??"local",ownNumber:true}))} agents={[]} busy={busy||!s.enabled||readOnly} loadError={readError||null} onRetry={()=>void refresh()} link={link}
  onStartLink={(input:any)=>void run(async()=>{const created=await api(wa+"/link","POST",{consent:true,...(input.method==="code"?{phone:input.phoneNumber}:{})});if(!created?.id)throw Error("Resposta de pareamento sem identificador");selectPending(created.id);sessionStorage.setItem("markbot-pair-consent",created.id);})}
  onEndLink={()=>{const target=pending;selectPending(null);if(target&&(target.status==="WAITING"||target.status==="FAILED"||(target.status==="RECONNECTING"&&target.pairing)))void run(async()=>{if(sessionStorage.getItem("markbot-pair-consent")===target.id)sessionStorage.removeItem("markbot-pair-consent");await api(wa+"/cancel","POST",{connectionId:target.id});});}}
  onReconnect={(id:string)=>connect(true,id)} onSetEnabled={(id:string,enabled:boolean)=>enabled?connect(true,id):void run(()=>api(wa+"/pause","POST",{connectionId:id}))} onDisconnectNumber={(id:string)=>disconnect(id)} onDisconnectAll={()=>disconnect("all")} onAddOrchestrator={()=>{}}
  intro={<>{readOnly&&<Text tone="muted">Visualização remota · somente leitura · atualização automática.</Text>}{errorBox(error)}{!s.enabled&&!readError&&<Text tone="muted">{s.reason==="PERSISTENT_CONNECTOR_REQUIRED"?"O servidor ainda não possui um conector WhatsApp persistente. O QR Code ficará disponível quando o conector estiver ativo.":"Conexão indisponível no servidor."}</Text>}</>}
- /><div className="mb-workspace-metrics" ref={setMetricsTarget}/></div><main className="mb-workspace-marketplace" aria-label="Marketplace de anúncios"><MarketplaceDashboard api={api} readOnly={readOnly} connections={linkedList} metricsTarget={metricsTarget}/></main></div>;
+ />}<div className="mb-workspace-metrics" ref={setMetricsTarget}/></div><main className="mb-workspace-marketplace" aria-label="Marketplace de anúncios"><MarketplaceDashboard api={api} readOnly={readOnly} connections={linkedList} connectionLoading={snapshot===null} metricsTarget={metricsTarget}/></main></div>;
 }
 const cloud=document.querySelector('meta[name="markbot-cloud"]')?.getAttribute("content")==="true";
 async function api(path:string,method="GET",body?:unknown){const mutation=!['GET','HEAD'].includes(method);const headers={...(body===undefined?{}:{"Content-Type":"application/json"}),...(mutation?{"Idempotency-Key":crypto.randomUUID()}: {})};let r:Response;try{r=await fetch(path,{method,cache:"no-store",headers,body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(30000)})}catch{throw Error(mutation?"Resultado da operação não confirmado. Atualize antes de tentar novamente.":"Não foi possível consultar o servidor. Tente novamente.")}const data=await r.json().catch(()=>null);if(!r.ok||data===null){if(cloud&&r.status===401)throw Error("Sessão WhatsApp ainda não autenticada.");if(cloud&&r.status===503)throw Error("Serviço real temporariamente indisponível.");throw Error(data?.error??("Resposta indisponível ("+r.status+")"));}return data;}

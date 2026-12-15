@@ -10,6 +10,7 @@ import {formats,previewActions,type AdFormat} from "./ad-formats";
 import {demoVideo} from "./demo-video";
 import {MediaAlbumBuffer,type MediaItem} from "./media-album";
 import {directAddress,selfAddresses,isSelfAddress,isFreshSelfMessage,allowSelfUpsert} from "./self-address";
+import {fetchGroupAvatar,type AvatarImage} from "./group-avatar";
 type Status="IDLE"|"WAITING"|"CONNECTED"|"RECONNECTING"|"DISCONNECTED"|"FAILED"|"PAUSED";
 type Session={id:string;storeKey?:string;owner:string;status:Status;qr:string|null;code:string|null;error:string|null;expiresAt:number;socket?:WASocket;timer?:ReturnType<typeof setTimeout>;auth?:Awaited<ReturnType<SessionStore["auth"]>>;attempts:number;lastDisconnectCode?:number;lastDisconnectAt?:number;selected:Map<string,Destination>;groups:Map<string,Destination>;phone?:string;codeRequested:boolean;loadedAt?:number;lastIdentity?:string;resuming?:boolean;pairingRestart?:boolean};
 type Factory=(auth:AuthenticationState)=>WASocket|Promise<WASocket>;
@@ -31,6 +32,7 @@ const defaultFactory:Factory=async auth=>{
 export class ConnectionService {
  private sessions=new Map<string,Map<string,Session>>();
  private groupRequests=new WeakMap<Session,Promise<void>>();
+ private groupAvatars=new WeakMap<Session,Map<string,{until:number;promise:Promise<AvatarImage|null>}>>();
  private groupFailures=new WeakMap<Session,{socket:WASocket;until:number;error:unknown}>();
  private outgoing=new Set<string>();
  private rememberOutgoing(id:string){this.outgoing.add(id);if(this.outgoing.size>4096)this.outgoing.delete(this.outgoing.values().next().value!);}
@@ -117,7 +119,7 @@ export class ConnectionService {
   const messageId=await this.previewCreative(a,identity,kind,text,link??"https://example.com/",sample,"Prévia · "+(placeholderMedia&&placeholderLink?"mídia e link de exemplo":placeholderMedia?"mídia de exemplo":"link de exemplo"),options);
   return {messageId,illustrative:true};
  }
- constructor(private store=new SessionStore(),private factory:Factory=defaultFactory,private enabled=()=>process.env.MARKBOT_CONNECTOR_LAB==="true",private destinations=new DestinationStore(),private reconnectDelayMs=(attempt:number)=>Math.round(Math.min(300000,1000*2**Math.min(attempt,9))*(0.8+Math.random()*0.4)),private reconnectOpenTimeoutMs=30000){}
+ constructor(private store=new SessionStore(),private factory:Factory=defaultFactory,private enabled=()=>process.env.MARKBOT_CONNECTOR_LAB==="true",private destinations=new DestinationStore(),private reconnectDelayMs=(attempt:number)=>Math.round(Math.min(300000,1000*2**Math.min(attempt,9))*(0.8+Math.random()*0.4)),private reconnectOpenTimeoutMs=30000,private avatarFetch=fetchGroupAvatar){}
  private admin(a:Actor){requireThat(a.role==="ADMIN","FORBIDDEN",403)}
  private current(s:Session){return this.sessions.get(s.owner)?.get(s.id)===s}
  private view(s?:Session){return s?{id:s.id,status:s.status,qrAvailable:!!s.qr,code:s.code,error:s.error,expiresAt:s.expiresAt as number|null,selected:[...s.selected.entries()].map(([key,g])=>({key,name:g.name,members:g.members,kind:g.kind})),mode:"LAB_ONLY" as const}:{id:null,status:"IDLE" as Status,qrAvailable:false,code:null,error:null,expiresAt:null as number|null,selected:[],mode:"LAB_ONLY" as const}}
@@ -276,6 +278,23 @@ export class ConnectionService {
  requireThat(this.current(s)&&s.socket===socket&&s.status==="CONNECTED","NOT_CONNECTED");s.groups=next;s.loadedAt=Date.now();}
  private groupSnapshot(s:Session){return [...s.groups.entries()].map(([key,g])=>({key,name:g.name,members:g.members,kind:g.kind,selected:s.selected.has(key),publishable:g.kind!=="COMMUNITY"}))}
  cachedGroups(a:Actor,connectionId?:string){this.admin(a);const s=this.pick(a.id,connectionId);return s?.status==="CONNECTED"?this.groupSnapshot(s):[]}
+ async groupAvatar(a:Actor,key:string,connectionId?:string){
+  this.admin(a);const s=this.pick(a.id,connectionId);
+  requireThat(s?.status==="CONNECTED"&&s.socket,"NOT_CONNECTED",404);
+  const socket=s.socket,g=s.groups.get(key);
+  requireThat(g,"GROUP_NOT_AVAILABLE",404);
+  let cache=this.groupAvatars.get(s);if(!cache){cache=new Map();this.groupAvatars.set(s,cache);}
+  let entry=cache.get(key);
+  if(!entry||entry.until<=Date.now()){
+   if(cache.size>=32&&!cache.has(key))cache.delete(cache.keys().next().value!);
+   const promise=(async()=>{try{const source=await socket.profilePictureUrl(g.id,"preview",2500);return source?await this.avatarFetch(source):null;}catch{return null;}})();
+   entry={until:Date.now()+300000,promise};cache.set(key,entry);
+   const record=entry;void promise.then(image=>{if(!image)record.until=Date.now()+60000;});
+  }
+  const image=await entry.promise;
+  requireThat(this.current(s)&&s.socket===socket&&s.status==="CONNECTED"&&s.groups.get(key)?.id===g.id&&image,"AVATAR_NOT_AVAILABLE",404);
+  return new Response(new Uint8Array(image.bytes),{headers:{"Content-Type":image.mime,"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
+ }
  async groups(a:Actor,connectionId?:string){this.admin(a);const s=this.pick(a.id,connectionId);requireThat(s?.status==="CONNECTED"&&s.socket,"NOT_CONNECTED");const socket=s.socket,identity=hash(this.selfJid(s)!);
  if(!s.loadedAt||Date.now()-s.loadedAt>60000){
   const previous=this.groupFailures.get(s);if(previous?.socket===socket&&Date.now()<previous.until)throw previous.error;

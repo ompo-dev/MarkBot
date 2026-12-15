@@ -58,6 +58,18 @@ body{background:var(--johnbot-bg-canvas);color:var(--johnbot-text-primary);font:
 .mb-filter{display:inline-flex;align-items:center;gap:var(--johnbot-space-2);cursor:pointer}
 .mb-group-avatar{display:grid;place-items:center;width:32px;height:32px;border-radius:var(--johnbot-radius-md);background:var(--johnbot-bg-control-hover);color:var(--johnbot-text-secondary);font-size:var(--johnbot-text-sm);font-weight:var(--johnbot-weight-medium);flex:none}
 .mb-skeleton-icon{width:32px;height:32px}.mb-skeleton-title{width:45%}.mb-skeleton-note{width:65%;min-height:10px}
+.mb-pair-consent{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start;gap:8px;cursor:pointer;line-height:1.5}
+.mb-pair-consent>.ui-checkbox{margin-top:2px;flex:none}
+.mb-connection-skeleton{display:grid;gap:12px}
+.mb-connection-skeleton .mb-skeleton-logo{width:48px;height:48px;flex:none}
+.mb-connection-skeleton .mb-skeleton-button{width:124px;height:32px;flex:none}
+.mb-connection-skeleton .mb-skeleton-copy{flex:1;display:grid;gap:7px;min-width:0}
+.mb-connection-skeleton .mb-skeleton-line{height:12px;width:45%}
+.mb-connection-skeleton .mb-skeleton-line-short{height:10px;width:65%}
+.mb-connection-skeleton .mb-skeleton-account{height:64px}
+.mb-group-avatar{overflow:hidden}
+.mb-avatar-slot{display:inline-flex;flex:none}
+.mb-group-avatar>img{width:100%;height:100%;object-fit:cover;border-radius:inherit}
 .mb-section .mb-progress-ring{width:48px;height:48px}
 .mb-section .ui-sliding-tabs{max-width:100%;overflow-x:auto}
 .mb-section .ui-sliding-tabs-trigger{white-space:nowrap}

@@ -8,13 +8,44 @@ try{
  page.on("pageerror",e=>errors.push(e.message));
  page.on("request",r=>{if(new URL(r.url()).pathname.startsWith("/v1/"))requests.push(r.method()+" "+new URL(r.url()).pathname)});
  // A cloud visitor without a WhatsApp session must never receive private data.
- await page.route("**/v1/**",route=>new URL(route.request().url()).pathname==="/v1/connector/whatsapp"?route.continue():route.fulfill({status:401,contentType:"application/json",body:JSON.stringify({error:"UNAUTHORIZED"})}));
+ let connected=false;
+ const connection={id:"00000000-0000-4000-8000-000000000001",status:"CONNECTED",accountName:"Conta teste",saved:true};
+ const groupKey="00000000-0000-4000-8000-000000000002";
+ const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aG0kAAAAASUVORK5CYII=","base64");
+ await page.route("**/v1/**",async route=>{
+  const path=new URL(route.request().url()).pathname;
+  const json=(data:unknown,status=200)=>route.fulfill({status,contentType:"application/json",body:JSON.stringify(data)});
+  if(path==="/v1/connector/whatsapp"){await Bun.sleep(1200);return json({status:connected?"CONNECTED":"IDLE",enabled:true,connections:connected?[connection]:[]});}
+  if(connected&&path==="/v1/admin/overview")return json({earnings:{earnedCents:0,availableCents:0,pendingCents:0,sandbox:true},earningsSeries:[],groups:[{id:groupKey,key:groupKey,name:"Comunidade teste",kind:"COMMUNITY",state:"AVAILABLE",members:100,earnedCents:0,pendingCents:0,scheduledCents:0,pendingProposals:[],pastProposals:[]}]});
+  if(connected&&path.endsWith("/avatar"))return route.fulfill({status:200,contentType:"image/png",body:png});
+  return json({error:"UNAUTHORIZED"},401);
+ });
  await page.goto("http://127.0.0.1:39002");
  await page.locator("#workspace").waitFor({state:"visible"});
- await page.getByText("O servidor ainda não possui um conector WhatsApp persistente. O QR Code ficará disponível quando o conector estiver ativo.",{exact:true}).waitFor();
+ await page.getByRole("status",{name:"Carregando conexão WhatsApp"}).waitFor();
+ assert.equal(await page.getByText("Não conectado",{exact:true}).count(),0);
+ assert.equal(await page.getByText("Conexão indisponível no servidor.",{exact:true}).count(),0);
+ await page.getByRole("button",{name:"Vincular WhatsApp",exact:true}).click();
+ await page.locator(".integration-wizard-app").waitFor();
+ assert.equal(await page.locator(".integration-wizard-app").getAttribute("src"),"/markbot-icon.svg");
+ assert.equal(await page.locator('link[rel="icon"]').getAttribute("href"),"/markbot-icon.svg");
+ assert.equal((await page.request.get("http://127.0.0.1:39002/markbot-icon.svg")).status(),200);
+ const checkbox=await page.locator(".mb-pair-consent .ui-checkbox").boundingBox(),copy=await page.locator(".mb-pair-consent>span:last-child").boundingBox();
+ assert.ok(checkbox&&copy&&Math.abs(checkbox.y-copy.y)<=5&&copy.x-checkbox.x-checkbox.width>=6);
+ await page.getByRole("checkbox",{name:/Sou titular da conta/}).check();
+ assert.equal(await page.getByRole("button",{name:"Mostrar código QR",exact:true}).isEnabled(),true);
+ await page.keyboard.press("Escape");
  const toggle=page.getByRole("checkbox",{name:"Dados mock"});
  await page.getByText("Dados reais",{exact:true}).waitFor();
  assert.equal(await toggle.isChecked(),false);
+ connected=true;
+ await page.reload();
+ await page.getByRole("status",{name:"Carregando conexão WhatsApp"}).waitFor();
+ assert.equal(await page.getByText("Não conectado",{exact:true}).count(),0);
+ await page.getByText("Comunidade teste",{exact:true}).waitFor();
+ await page.locator(".mb-group-avatar img").waitFor({state:"visible"});
+ assert.ok(await page.locator(".mb-group-avatar img").first().evaluate((img:HTMLImageElement)=>img.complete&&img.naturalWidth>0));
+ assert.equal(await page.getByText("Não conectado",{exact:true}).count(),0);
  assert.equal(await page.locator("#cloud-token").count(),0);
  await page.getByRole("tab",{name:"Anunciante",exact:true}).click();
  await page.waitForRequest(r=>new URL(r.url()).pathname==="/v1/advertiser/overview");
@@ -37,5 +68,5 @@ try{
  await page.setViewportSize({width:390,height:844});
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),false);
  assert.deepEqual(errors,[]);
- console.log("CLOUD UI: live by default, explicit mock toggle, live return without token, reload reset, authorization denial, no mutations, mobile and JS errors passed");
+ console.log("CLOUD UI: initial/reload skeleton, real-mode default, SVG/favicon, consent alignment, group photo, mock toggle, authorization denial, no mutations, mobile and JS errors passed");
 }finally{await browser.close()}

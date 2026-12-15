@@ -6,7 +6,7 @@ const root=resolve("apps/web"),vendor=join(root,"johnbot"),manifest=JSON.parse(a
 const aliases=Object.keys(manifest.aliases).sort((a,b)=>b.length-a.length);
 const plugin:BunPlugin={name:"JohnBot original compatibility aliases",setup(build){build.onResolve({filter:/^\.\/(?:app-catalogs|source-catalogs|format-catalogs|locale-loading)$/},args=>{if(args.importer.replaceAll("\\","/").includes("/johnbot/src/i18n/"))return {path:join(vendor,"src/i18n/lazy-catalogs.ts")};});build.onResolve({filter:/^(?:solid-js|@solidjs\/web|@johnbot\/|@kobalte\/core|@norbert_bodziony\/bloub)/},args=>{
  if(args.path==="@johnbot/ui")return {path:join(root,"johnbot-ui-exports.ts")};
- if(args.path==="@johnbot/brand")return {path:join(vendor,"src/brand/AppLogo.tsx")};
+ if(args.path==="@johnbot/brand")return {path:join(root,"markbot-logo.tsx")};
  const key=aliases.find(k=>args.path===k||args.path.startsWith(k+"/"));if(!key)return;
  return {path:Bun.resolveSync(join(vendor,manifest.aliases[key]+args.path.slice(key.length)),root)};
 })}};
@@ -20,8 +20,9 @@ await writeFile(join(out,"assets","mock-creative-video.mp4"),Buffer.from("AAAAIG
 const files=["johnbot/src/brand/tokens.css","johnbot/src/brand/tokens-light.css","johnbot/src/styles/legacy.css","markbot-layout.css"];
 await writeFile(join(out,"style.css"),(await Promise.all(files.map(p=>readFile(join(root,p),"utf8")))).join("\n"));
 const html=await readFile(join(root,"index.html"),"utf8");
+await writeFile(join(out,"markbot-icon.svg"),await readFile(join(root,"markbot-icon.svg")));
 const version=async(name:string)=>createHash("sha256").update(await readFile(join(out,name))).digest("hex").slice(0,16);
-const buildVersion=createHash('sha256').update(html).update(await readFile(join(out,'style.css'))).update(result.outputs.map(x=>x.hash??x.path).sort().join('|')).update(await readFile(join(out,'ui.js'))).digest('hex');
+const buildVersion=createHash('sha256').update(html).update(await readFile(join(out,'markbot-icon.svg'))).update(await readFile(join(out,'style.css'))).update(result.outputs.map(x=>x.hash??x.path).sort().join('|')).update(await readFile(join(out,'ui.js'))).digest('hex');
 await writeFile(join(out,'build-version.json'),JSON.stringify({version:buildVersion}));
 await writeFile(join(out,"index.html"),html.replace('</head>',`<meta name="markbot-build" content="${buildVersion}"></head>`).replace('href="/style.css"',`href="/style.css?v=${await version("style.css")}"`).replace('src="/ui.js"',`src="/ui.js?v=${await version("ui.js")}"`));
 console.log("JohnBot UI built",result.outputs.length,"outputs;",result.outputs.find(x=>x.path.endsWith("ui.js"))?.size,"entry bytes");

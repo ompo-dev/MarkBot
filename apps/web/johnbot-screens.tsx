@@ -591,7 +591,7 @@ function LinkChoice(props: {
           />
         </Field>
       </Show>
-      <label className="whatsapp-choice-option"><Checkbox checked={props.consent} onChange={(value:any)=>props.onConsent(typeof value==="boolean"?value:value.target.checked)} /> Sou titular da conta e autorizo o pareamento e o atendimento pelo MarkBot na conversa comigo mesmo.</label>
+      <label className="whatsapp-choice-option mb-pair-consent"><Checkbox checked={props.consent} onChange={(value:any)=>props.onConsent(typeof value==="boolean"?value:value.target.checked)} /><span>Sou titular da conta e autorizo o pareamento e o atendimento pelo MarkBot na conversa comigo mesmo.</span></label>
     </>
   );
 }

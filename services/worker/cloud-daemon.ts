@@ -15,7 +15,7 @@ import {DistributedAdmission} from "../distributed-admission";
 import {RequestSecurity} from "../request-security";
 import {CloudPairing} from "../cloud-pairing";
 import {cloudKey} from "../cloud-crypto";
-import {rpcRedis,rpcQueue,rpcReady,rpcLock,serveRpcMessage} from "../cloud-rpc";
+import {rpcRedis,rpcQueue,rpcAvatarQueue,rpcReady,rpcLock,serveRpcMessage} from "../cloud-rpc";
 
 const env=process.env,url=env.REDIS_URL;
 if(env.MARKBOT_MODE!=="cloud-sandbox"||env.MARKBOT_DB_MANAGED_SCHEMA!=="true"||!env.DATABASE_URL||!env.MARKBOT_DB_CA_PEM||!url||env.MARKBOT_LOCAL_QR==="true")throw Error("CLOUD_DAEMON_CONFIGURATION_REQUIRED");
@@ -60,11 +60,16 @@ await jobs.start("whatsapp",()=>selfChat.flush());
 let relay:Promise<void>|undefined;
 const relayTimer=setInterval(()=>{if(!stopping&&!relay)relay=jobs.relay().catch(()=>console.error("Cloud outbox relay failed")).finally(()=>{relay=undefined});},2000);
 let inFlight:Promise<void>|undefined;
+// Group photos are read-only and bounded. Do not make pairing/status wait for
+// WhatsApp CDN downloads, even when many group rows become visible together.
+const avatarReceivers=[rpcRedis(url,true),rpcRedis(url,true)];
+for(const client of avatarReceivers){client.on("error",()=>{});await client.connect();}
+const avatarLoops:Promise<void>[]=[];
 const shutdown=async()=>{
  if(stopping)return;stopping=true;ready=false;
  await redis.eval("if redis.call('get',KEYS[1])==ARGV[1] then redis.call('del',KEYS[1]) end",1,rpcReady,instance).catch(()=>{});
- receiver.disconnect();clearInterval(relayTimer);
- await inFlight?.catch(()=>{});await relay?.catch(()=>{});
+ receiver.disconnect();for(const client of avatarReceivers)client.disconnect();clearInterval(relayTimer);
+ await inFlight?.catch(()=>{});await Promise.allSettled(avatarLoops);await relay?.catch(()=>{});
  await jobs.close();await connector.close();await reads.close();memo.close();distributed.close();lease.close();await db.close();
  clearInterval(heartbeat);
  await redis.eval("if redis.call('get',KEYS[1])==ARGV[1] then redis.call('del',KEYS[1]) end",1,rpcLock,instance).catch(()=>{});
@@ -73,6 +78,14 @@ const shutdown=async()=>{
 process.on("SIGINT",()=>void shutdown());process.on("SIGTERM",()=>void shutdown());
 ready=true;if(!await renew())throw Error("CLOUD_DAEMON_LEASE_LOST");
 console.log("MarkBot cloud daemon ready: WhatsApp and BullMQ");
+for(const client of avatarReceivers)avatarLoops.push((async()=>{
+ while(!stopping){
+  const item=await client.brpop(rpcAvatarQueue,2).catch(error=>{if(stopping)return null;throw error});
+  if(!item||stopping)continue;
+  if(!await renew())throw Error("CLOUD_DAEMON_LEASE_LOST");
+  await serveRpcMessage(redis,key,item[1],request=>request.method==="GET"&&/^\/v1\/connector\/whatsapp\/groups\/[a-f0-9-]{36}\/avatar$/.test(new URL(request.url).pathname)?pairing.handle(request):Promise.resolve(Response.json({error:"INVALID_AVATAR_REQUEST"},{status:403})));
+ }
+})().catch(error=>{if(!stopping){console.error("Cloud avatar receiver failed",error instanceof Error?error.name:"unknown");process.exit(1);}}));
 while(!stopping){
  const item=await receiver.brpop(rpcQueue,2).catch(error=>{if(stopping)return null;throw error;});
  if(!item||stopping)continue;

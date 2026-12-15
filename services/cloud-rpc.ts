@@ -4,7 +4,7 @@ import {cloudKey,sealCloud,openCloud} from "./cloud-crypto";
 import {readBoundedBody,RequestSecurity} from "./request-security";
 import {DomainError} from "../packages/domain";
 
-export const rpcQueue="markbot:cloud:v1:requests",rpcReady="markbot:cloud:v1:ready",rpcLock="markbot:cloud:v1:lock";
+export const rpcQueue="markbot:cloud:v1:requests",rpcAvatarQueue="markbot:cloud:v1:avatars",rpcReady="markbot:cloud:v1:ready",rpcLock="markbot:cloud:v1:lock";
 const replyKey=(id:string)=>"markbot:cloud:v1:reply:"+id;
 export const cloudUnavailable=(error:string,status=503)=>Response.json({error},{status,headers:{"Cache-Control":"no-store"}});
 export const anonymousConnector=(enabled:boolean)=>Response.json({status:"IDLE",enabled,connections:[],qrAvailable:false,code:null,saved:false,...(!enabled?{reason:"PERSISTENT_CONNECTOR_REQUIRED"}:{})},{headers:{"Cache-Control":"no-store"}});
@@ -31,7 +31,8 @@ export async function callCloudDaemon(request:Request){
   if(!await client.get(rpcReady))return new URL(request.url).pathname==="/v1/connector/whatsapp"&&request.method==="GET"?anonymousConnector(false):cloudUnavailable("PERSISTENT_CONNECTOR_REQUIRED");
   const body=request.body?Buffer.from(await readBoundedBody(request,64*1024)).toString("base64"):undefined;
   const id=randomUUID(),payload:RpcRequest={url:request.url,method:request.method,headers:requestHeaders(request),body,deadline:Date.now()+25000};
-  const queued=await client.eval("if redis.call('exists',KEYS[2])==0 or redis.call('llen',KEYS[1])>=32 then return 0 end redis.call('lpush',KEYS[1],ARGV[1]); redis.call('expire',KEYS[1],30); return 1",2,rpcQueue,rpcReady,id+":"+sealCloud(key,"request:"+id,payload));
+  const isAvatar=request.method==="GET"&&/^\/v1\/connector\/whatsapp\/groups\/[a-f0-9-]{36}\/avatar$/.test(new URL(request.url).pathname);
+  const queued=await client.eval("if redis.call('exists',KEYS[2])==0 or redis.call('llen',KEYS[1])>=32 then return 0 end redis.call('lpush',KEYS[1],ARGV[1]); redis.call('expire',KEYS[1],30); return 1",2,isAvatar?rpcAvatarQueue:rpcQueue,rpcReady,id+":"+sealCloud(key,"request:"+id,payload));
   if(Number(queued)!==1)return cloudUnavailable("CONNECTOR_BUSY",503);
   waiter=rpcRedis(url,true);waiter.on("error",()=>{});await waiter.connect();
   const result=await waiter.brpop(replyKey(id),26);

@@ -179,6 +179,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
         }),
     )
     .get("/ui.js",async()=>new Response(await readFile(resolve("apps/web/dist/ui.js")),{headers:{"Content-Type":"text/javascript; charset=utf-8"}}))
+    .get("/markbot-icon.svg",async()=>new Response(await readFile(resolve("apps/web/dist/markbot-icon.svg")),{headers:{"Content-Type":"image/svg+xml","Cache-Control":"public, max-age=3600"}}))
     .get("/chunks/:file",async({params})=>{requireThat(/^[a-zA-Z0-9_-]+\.js$/.test(params.file),"NOT_FOUND",404);return new Response(await readFile(resolve("apps/web/dist/chunks/"+params.file)),{headers:{"Content-Type":"text/javascript; charset=utf-8"}})})
     .get(
       "/style.css",
@@ -278,6 +279,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
     .post("/v1/connector/whatsapp/link", async ({request,body}) => command(request,body,async a=>{const result=await connector.start(a,z.object({consent:z.literal(true),resume:z.boolean().optional(),phone:z.string().regex(/^\d{8,15}$/).optional(),connectionId:z.string().min(1).max(64).optional()}).strict().parse(body));return {...result,code:null};}))
     .get("/v1/connector/whatsapp/qr", async ({request,query}) => connector.qrImage(await auth(request),typeof query.connectionId==="string"?query.connectionId:undefined))
     .get("/v1/connector/whatsapp/groups", async ({request,query}) => connector.groups(await auth(request),typeof query.connectionId==="string"?query.connectionId:undefined))
+    .get("/v1/connector/whatsapp/groups/:id/avatar", async ({request,params,query}) => connector.groupAvatar(await auth(request),sid.parse(params.id),typeof query.connectionId==="string"?query.connectionId:undefined))
     .get("/v1/connector/whatsapp/lab-deliveries", async ({request}) => publicationLab.list(await auth(request)))
     .post("/v1/connector/whatsapp/groups/:id/test", async ({request,params,body}) => {const b=z.object({requestId:sid,consent:z.literal(true)}).strict().parse(body);return command(request,b,a=>publicationLab.send(a,sid.parse(params.id),b.requestId,b.consent))})
     .post("/v1/connector/whatsapp/channels/discover", async ({request,body}) => command(request,body,a=>connector.discoverChannel(a,z.object({invite:z.string().regex(/^[a-zA-Z0-9_-]{8,100}$/)}).strict().parse(body).invite)))
