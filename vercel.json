@@ -1,9 +1,9 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": null,
+  "framework": "nextjs",
+  "bunVersion": "1.4.x",
   "installCommand": "bun install --frozen-lockfile",
-  "buildCommand": "bun run typecheck && bun --no-env-file scripts/test-isolated.ts && bun run build:web && bun scripts/check-web-build.ts",
-  "outputDirectory": "apps/web/dist",
+  "buildCommand": "bun run typecheck && bun --no-env-file scripts/test-isolated.ts && bun run build && bun scripts/check-web-build.ts",
   "headers": [
     {
       "source": "/(.*)",

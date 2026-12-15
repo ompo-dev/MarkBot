@@ -60,7 +60,7 @@ export class Market {
   }
   dev() {
     requireThat(
-      mode() === "development" || mode() === "test",
+      mode() === "development" || mode() === "test" || mode() === "cloud-sandbox",
       "SANDBOX_DISABLED",
       403,
     );

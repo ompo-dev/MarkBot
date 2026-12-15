@@ -15,6 +15,8 @@ import { WorkerLease } from "../../packages/db/redis";
 import {ReadSide} from "../../packages/db/read-side";
 import {Jobs} from "../../packages/jobs";
 import { randomUUID } from "node:crypto";
+import {readFile} from "node:fs/promises";
+import {resolve} from "node:path";
 import {canViewRemote} from "../../services/remote-view";
 import {CommandBus} from "../../packages/domain/command-bus";
 import {isOwner} from "../../services/owner-access";
@@ -158,8 +160,8 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
     })
     .get(
       "/",
-      () =>
-        new Response(Bun.file(new URL("../web/index.html", import.meta.url)), {
+      async () =>
+        new Response(await readFile(resolve("apps/web/index.html")), {
           headers: {
             "Content-Type": "text/html; charset=utf-8",
             "Cache-Control": "no-store",
@@ -171,17 +173,17 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
     )
     .get(
       "/app.js",
-      () =>
-        new Response(Bun.file(new URL("../web/app.js", import.meta.url)), {
+      async () =>
+        new Response(await readFile(resolve("apps/web/app.js")), {
           headers: { "Content-Type": "text/javascript; charset=utf-8" },
         }),
     )
-    .get("/ui.js",()=>new Response(Bun.file(new URL("../web/dist/ui.js",import.meta.url)),{headers:{"Content-Type":"text/javascript; charset=utf-8"}}))
-    .get("/chunks/:file",({params})=>{requireThat(/^[a-zA-Z0-9_-]+\.js$/.test(params.file),"NOT_FOUND",404);return new Response(Bun.file(new URL("../web/dist/chunks/"+params.file,import.meta.url)),{headers:{"Content-Type":"text/javascript; charset=utf-8"}})})
+    .get("/ui.js",async()=>new Response(await readFile(resolve("apps/web/dist/ui.js")),{headers:{"Content-Type":"text/javascript; charset=utf-8"}}))
+    .get("/chunks/:file",async({params})=>{requireThat(/^[a-zA-Z0-9_-]+\.js$/.test(params.file),"NOT_FOUND",404);return new Response(await readFile(resolve("apps/web/dist/chunks/"+params.file)),{headers:{"Content-Type":"text/javascript; charset=utf-8"}})})
     .get(
       "/style.css",
-      () =>
-        new Response(Bun.file(new URL("../web/dist/style.css", import.meta.url)), {
+      async () =>
+        new Response(await readFile(resolve("apps/web/dist/style.css")), {
           headers: { "Content-Type": "text/css; charset=utf-8" },
         }),
     )
