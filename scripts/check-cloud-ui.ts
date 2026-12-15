@@ -18,6 +18,7 @@ try{
   if(path==="/v1/connector/whatsapp"){await Bun.sleep(1200);return json({status:connected?"CONNECTED":"IDLE",enabled:true,connections:connected?[connection]:[]});}
   if(connected&&path==="/v1/admin/overview")return json({earnings:{earnedCents:0,availableCents:0,pendingCents:0,sandbox:true},earningsSeries:[],groups:[{id:groupKey,key:groupKey,name:"Comunidade teste",kind:"COMMUNITY",state:"AVAILABLE",members:100,earnedCents:0,pendingCents:0,scheduledCents:0,pendingProposals:[],pastProposals:[]}]});
   if(connected&&path.endsWith("/avatar"))return route.fulfill({status:200,contentType:"image/png",body:png});
+  if(path==="/v1/dashboard/capabilities")return json({owner:false});
   return json({error:"UNAUTHORIZED"},401);
  });
  await page.goto("http://127.0.0.1:39002");
@@ -60,8 +61,7 @@ try{
  await toggle.check();
  await page.getByText("Demonstração · dados fictícios",{exact:true}).waitFor();
  await page.getByText("Visão do anunciante",{exact:true}).waitFor();
- await page.getByRole("tab",{name:"Owner",exact:true}).click();
- await page.getByText("Visão do Owner",{exact:true}).waitFor();
+ assert.equal(await page.getByRole("tab",{name:"Owner",exact:true}).count(),0,"Mock must not grant Owner capability");
  await toggle.uncheck();
  await page.getByText("Dados reais",{exact:true}).waitFor();
  assert.equal(await page.getByRole("tab",{name:"Owner",exact:true}).count(),0);

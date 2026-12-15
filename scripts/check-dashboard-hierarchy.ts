@@ -6,10 +6,18 @@ const browser=await chromium.launch({executablePath:existsSync(edge)?edge:undefi
 try{
  const page=await browser.newPage({viewport:{width:1440,height:900},reducedMotion:"reduce"}),errors:string[]=[];
  page.on("pageerror",e=>errors.push(e.message));
- await page.route("**/v1/**",r=>r.fulfill({status:200,contentType:"application/json",body:JSON.stringify({status:"IDLE",enabled:true,connections:[]})}));
+ let owner=false;
+ await page.route("**/v1/**",r=>r.fulfill({status:200,contentType:"application/json",body:JSON.stringify(new URL(r.request().url()).pathname==="/v1/dashboard/capabilities"?{owner}:{status:"IDLE",enabled:true,connections:[]})}));
+ await page.route("http://127.0.0.1:39002/",async r=>{const response=await r.fetch();const html=(await response.text()).replace("</head>",'<meta name="markbot-contact-phone" content="15550100000"></head>');await r.fulfill({response,body:html});});
  await page.goto("http://127.0.0.1:39002");
  await page.getByRole("checkbox",{name:"Dados mock"}).check();
+ assert.equal(await page.getByRole("tab",{name:"Owner",exact:true}).count(),0);
+ const contact=page.getByRole("link",{name:"Abrir WhatsApp"});
+ assert.equal(await contact.getAttribute("href"),"https://wa.me/15550100000?text=markbot");
+ assert.equal(await page.locator(".mb-workspace-marketplace .mb-contact").count(),1);
  await page.getByRole("tab",{name:"Anunciante",exact:true}).click();
+ await page.locator(".mb-stat .recharts-surface").first().waitFor();
+ assert.equal(await page.locator(".mb-stat .mb-chart-compact").count(),4);
  const campaign=page.locator(".mb-campaign-accordion").filter({hasText:"Academia — plano de verão"});
  await campaign.getByRole("button",{name:/Academia — plano de verão/}).click();
  const overview=campaign.getByLabel("Resumo da campanha",{exact:true});
@@ -31,6 +39,8 @@ try{
  await campaign.getByRole("tab",{name:"Desempenho",exact:true}).click();
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+2),false);
  await page.setViewportSize({width:1440,height:900});
+ owner=true;await page.reload();
+ await page.getByRole("checkbox",{name:"Dados mock"}).check();
  await page.getByRole("tab",{name:"Owner",exact:true}).click();
  const trace=page.locator(".mb-ad-accordion").filter({hasText:"Festival de ofertas de dezembro"}).last();
  await trace.getByRole("button",{name:/Festival de ofertas de dezembro/}).click();

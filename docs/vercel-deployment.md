@@ -74,4 +74,22 @@ This is adaptive polling, not a push transport: unexpected disconnects while
 the tab remains open can take up to the heartbeat interval plus network latency
 to appear. SSE/WebSocket push may be evaluated separately against function
 duration, connection fanout and cost; neither is required for this optimization.
+
+### Owner and public contact
+
+MARKBOT_OWNER_PHONE is the server-side international number (digits only).
+Owner authorization requires an authenticated ADMIN and a matching identity
+from the connected WhatsApp socket or its previously verified encrypted
+session. A requested pairing number is not proof. If unset, the legacy
+MARKBOT_OWNER_ID allowlist remains available for local installations.
+Mock mode never grants Owner permission; all real Owner routes enforce
+the same capability independently of the UI.
+MARKBOT_CONTACT_PHONE configures the public wa.me link at the top of the
+marketplace. It is intentionally separate from the authorization setting.
+The link opens a chat; it does not enable automated replies to third parties.
+
+Advertiser chart series aggregate campaign creation and first recorded
+publication events by Sao Paulo date over the last 30 days. The reach
+series sums members per published allocation, not distinct people. Real
+views remain unmeasured; only mock data includes simulated views.
 Keep production/preview isolated when the persistent API is deployed.

@@ -120,12 +120,14 @@ try{
  await page.getByText("Campanha 124",{exact:true}).waitFor();
  if(await page.locator(".mb-ad-accordion").count()!==1)throw Error("Campaign search failed");
  await page.locator(".mb-ad-accordion > button").click();
+ await page.getByRole("tab",{name:"Anúncio",exact:true}).click();
  await page.getByText("Detalhes do anúncio",{exact:true}).waitFor();
  ownerEnabled=true;await page.reload();
  await page.getByRole("tab",{name:"Owner"}).click();
  await page.getByText("Motor econômico",{exact:true}).waitFor();
  await page.locator(".mb-ad-accordion > button").first().click();
- await page.getByText("ID da campanha",{exact:true}).waitFor();
+ await page.locator("summary").filter({hasText:"Identificação da campanha"}).click();
+ await page.getByRole("button",{name:"Copiar Campanha",exact:true}).waitFor();
  if(process.env.MARKBOT_WEB_PROFILE==="yes"){
   dashboardCount=5000;ownerEnabled=false;
   const cdp=await page.context().newCDPSession(page);await cdp.send("Performance.enable");

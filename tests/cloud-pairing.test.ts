@@ -27,7 +27,7 @@ test("cloud pairing grants no private access before QR approval and restores an 
  await db.query("CREATE TABLE cloud_connector_sessions(owner_id text NOT NULL REFERENCES users(id),connection_id text NOT NULL,sealed text NOT NULL,updated_at timestamptz DEFAULT now(),resume_enabled boolean NOT NULL DEFAULT true,PRIMARY KEY(owner_id,connection_id))");
  const key=randomBytes(32),storage=new PostgresSessionStorage(db,key),market=new Market(db);
  let events=new EventEmitter();
- const factory=()=>{events=new EventEmitter();return {ev:events,user:{id:"123@s.whatsapp.net"},end(){},async logout(){}} as unknown as WASocket;};
+ const factory=()=>{events=new EventEmitter();return {ev:events,user:{id:"15550100000@s.whatsapp.net"},end(){},async logout(){}} as unknown as WASocket;};
  const create=()=>new ConnectionService(new SessionStore("unused",new PostgresSessionStorage(db,key)),factory,()=>true,new DestinationStore(db));
  let connector=create();
  const pairing=()=>{const app=buildApp(market,connector);return new CloudPairing(db,connector,r=>app.handle(r),async()=>{});};
@@ -63,6 +63,19 @@ test("cloud pairing grants no private access before QR approval and restores an 
   expect((await gateway.handle(request(root,"GET",browser))).status).toBe(200);
   expect((await gateway.handle(request("/v1/me","GET",browser))).status).toBe(200);
   expect((await market.actor(token)).id).toBe(actor.id);
+  expect(await connector.hasVerifiedOwnerPhone(actor,"15550100000")).toBe(true);
+  expect(await connector.hasVerifiedOwnerPhone(actor,"15550100001")).toBe(false);
+  expect(await connector.hasVerifiedOwnerPhone({...actor,id:randomUUID()},"15550100000")).toBe(false);
+  expect(await connector.hasVerifiedOwnerPhone({...actor,role:"ADVERTISER"},"15550100000")).toBe(false);
+  const previousOwnerPhone=process.env.MARKBOT_OWNER_PHONE;
+  try{
+   process.env.MARKBOT_OWNER_PHONE="15550100000";
+   expect(await (await gateway.handle(request("/v1/dashboard/capabilities","GET",browser))).json()).toEqual({owner:true});
+   expect((await gateway.handle(request("/v1/owner/overview","GET",browser))).status).toBe(200);
+   process.env.MARKBOT_OWNER_PHONE="15550100001";
+   expect(await (await gateway.handle(request("/v1/dashboard/capabilities","GET",browser))).json()).toEqual({owner:false});
+   expect((await gateway.handle(request("/v1/owner/overview","GET",browser))).status).toBe(403);
+  }finally{if(previousOwnerPhone===undefined)delete process.env.MARKBOT_OWNER_PHONE;else process.env.MARKBOT_OWNER_PHONE=previousOwnerPhone;}
   expect(await storage.list(actor.id)).toEqual([linked.id]);
   const ciphertext=await storage.read(actor.id,linked.id);expect(ciphertext).not.toBeNull();expect(ciphertext!.includes(Buffer.from("registrationId"))).toBe(false);
   expect(await storage.list(randomUUID())).toEqual([]);

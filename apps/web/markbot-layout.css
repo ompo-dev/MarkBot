@@ -270,3 +270,11 @@ body{background:var(--johnbot-bg-canvas);color:var(--johnbot-text-primary);font:
 }
 @media(prefers-reduced-motion:reduce){.mb-detail-disclosure>summary>svg{transition:none}}
 
+.mb-contact{display:flex;align-items:center;gap:10px;padding:12px;min-width:0}
+.mb-contact-icon{display:flex;flex:none}
+.mb-contact-copy{display:grid;gap:3px;min-width:0;flex:1}
+.mb-contact-link{display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:none;padding:8px 10px;min-height:32px;border-radius:var(--johnbot-radius-md);background:var(--johnbot-bg-control);color:var(--johnbot-text-primary);font-weight:500;text-decoration:none}
+.mb-contact-link:hover{background:var(--johnbot-bg-control-hover)}
+.mb-contact-link:focus-visible{outline:2px solid var(--johnbot-border-focus);outline-offset:2px}
+@media(max-width:480px){.mb-contact{flex-wrap:wrap}.mb-contact-link{margin-left:46px}}
+

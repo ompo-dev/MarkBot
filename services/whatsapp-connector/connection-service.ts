@@ -11,6 +11,7 @@ import {demoVideo} from "./demo-video";
 import {MediaAlbumBuffer,type MediaItem} from "./media-album";
 import {directAddress,selfAddresses,isSelfAddress,isFreshSelfMessage,allowSelfUpsert} from "./self-address";
 import {fetchGroupAvatar,type AvatarImage} from "./group-avatar";
+import {ownerPhoneMatches} from "../owner-access";
 type Status="IDLE"|"WAITING"|"CONNECTED"|"RECONNECTING"|"DISCONNECTED"|"FAILED"|"PAUSED";
 type Session={id:string;storeKey?:string;owner:string;status:Status;qr:string|null;code:string|null;error:string|null;expiresAt:number;socket?:WASocket;timer?:ReturnType<typeof setTimeout>;auth?:Awaited<ReturnType<SessionStore["auth"]>>;attempts:number;lastDisconnectCode?:number;lastDisconnectAt?:number;selected:Map<string,Destination>;groups:Map<string,Destination>;phone?:string;codeRequested:boolean;loadedAt?:number;lastIdentity?:string;resuming?:boolean;pairingRestart?:boolean};
 type Factory=(auth:AuthenticationState)=>WASocket|Promise<WASocket>;
@@ -62,6 +63,16 @@ export class ConnectionService {
  private selfJid(s?:Session){return directAddress(s?.socket?.user?.id)}
  selfIdentity(a:Actor,connectionId?:string){this.admin(a);const s=this.pick(a.id,connectionId);const jid=s?.status==="CONNECTED"?this.selfJid(s):null;return jid?hash(jid):null}
  hasConnectedIdentity(a:Actor,identity:string){this.admin(a);return !!this.byIdentity(a.id,identity)}
+ async hasVerifiedOwnerPhone(a:Actor,phone:string){
+  if(a.role!=="ADMIN"||!/^\d{8,15}$/.test(phone))return false;
+  for(const s of this.ownerMap(a.id)?.values()??[])if(s.status==="CONNECTED"&&ownerPhoneMatches(phone,s.socket?.user))return true;
+  // Persisted credentials are written only after the server completes pairing.
+  // A requested pairing number and a browser-provided number are never proof.
+  for(const cid of (await this.store.list(a.id)).slice(0,32)){
+   try{const saved=await this.store.load(a.id,cid);if(ownerPhoneMatches(phone,saved?.creds.me))return true;}catch{}
+  }
+  return false;
+ }
  identityHash(a:Actor,connectionId?:string){this.admin(a);const s=this.pick(a.id,connectionId);const jid=this.selfJid(s);return s?.lastIdentity??(jid?hash(jid):null)}
  connectedAdmins():Actor[]{const seen=new Set<string>(),out:Actor[]=[];for(const s of this.allSessions())if(s.status==="CONNECTED"&&this.selfJid(s)&&!seen.has(s.owner)){seen.add(s.owner);out.push({id:s.owner,role:"ADMIN",name:"Administrador"})}return out}
  async sendSelf(a:Actor,identity:string,message:string|AnyMessageContent){this.admin(a);const s=this.byIdentity(a.id,identity);requireThat(s?.status==="CONNECTED"&&s.socket,"SELF_CHAT_NOT_CONNECTED");const jid=this.selfJid(s);requireThat(jid,"SELF_CHAT_NOT_AVAILABLE");const messageId=generateMessageIDV2(s.socket.user?.id);this.rememberOutgoing(messageId);const sent=await s.socket.sendMessage(jid,typeof message==="string"?{text:message,linkPreview:null}:message,{messageId});requireThat(sent?.key.id,"SELF_CHAT_SEND_UNCERTAIN");this.rememberOutgoing(sent.key.id);return sent.key.id}

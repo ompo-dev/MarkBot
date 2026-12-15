@@ -20,6 +20,7 @@ import {resolve} from "node:path";
 import {canViewRemote} from "../../services/remote-view";
 import {CommandBus} from "../../packages/domain/command-bus";
 import {isOwner} from "../../services/owner-access";
+import {advertiserSeries} from "../../services/advertiser-series";
 import {completeLedgerDays} from "../../services/financial-series";
 import {campaignPublic,reportPublic,quotePublic,distributionPublic} from "../../services/advertiser-privacy";
 import {clickRedirect,recordConversion} from "../../services/campaign-metrics";
@@ -88,7 +89,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
   const authorizedRead=async<T>(request:Request,f:(model:Market,a:Actor)=>Promise<T>)=>{
     const a=await auth(request);return query(model=>f(model,a));
   };
-  const owner=(a:Actor)=>isOwner(a,process.env.MARKBOT_OWNER_ID);
+  const owner=async(a:Actor)=>process.env.MARKBOT_OWNER_PHONE?await connector?.hasVerifiedOwnerPhone(a,process.env.MARKBOT_OWNER_PHONE)===true:isOwner(a,process.env.MARKBOT_OWNER_ID);
   const command=async<T>(request:Request,payload:unknown,execute:(actor:Actor)=>Promise<T>):Promise<T>=>{
     const actor=await auth(request);
     const key=request.headers.get('idempotency-key');
@@ -201,9 +202,9 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       };
     })
     .get("/v1/me", ({ request }) => auth(request))
-    .get('/v1/dashboard/capabilities',async({request})=>({owner:owner(await overviewActor(request))}))
+    .get('/v1/dashboard/capabilities',async({request})=>({owner:await owner(await overviewActor(request))}))
     .get('/v1/owner/overview',async({request})=>{
-      const a=await overviewActor(request);requireThat(owner(a),'OWNER_REQUIRED',403);
+      const a=await overviewActor(request);requireThat(await owner(a),'OWNER_REQUIRED',403);
       const [accounts,campaigns,proposals,destinations,finance,series,pricing,versions,revocations,recentCampaigns]=await Promise.all([
         all(m.db,"SELECT role,COUNT(*)::int AS count FROM users WHERE active=true GROUP BY role"),
         all(m.db,"SELECT status,COUNT(*)::int AS count FROM campaigns GROUP BY status"),
@@ -219,7 +220,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       return {accounts,campaigns,proposals,destinations,finance,series:completeLedgerDays(series.map(r=>({day:r.day,cents:Number(r.cents)}))),economics:{pricing,versions,revocations},recentCampaigns,sandbox:true};
     })
     .get("/v1/owner/campaigns/:id/trace",async({request,params})=>{
-      const a=await overviewActor(request);requireThat(owner(a),"OWNER_REQUIRED",403);
+      const a=await overviewActor(request);requireThat(await owner(a),"OWNER_REQUIRED",403);
       const cid=sid.parse(params.id);
       const c=await one(m.db,"SELECT id,advertiser_id,title,status,pricing_version,budget_cents,scheduled_at,created_at FROM campaigns WHERE id=$1",[cid]);requireThat(c,"NOT_FOUND",404);
       const [placements,events,messages,deliveries,ledger,windows]=await Promise.all([
@@ -563,16 +564,21 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       let advId = a.id;
       if (a.role === "ADMIN") {
         const prof = await one(m.db, "SELECT advertiser_id FROM ai_advertiser_profiles WHERE admin_id=$1", [a.id]);
-        if (!prof) {const empty={ campaigns: [], summary: { totalCampaigns: 0, totalGroups: 0, publishedGroups: 0, potentialReach: 0, totalBudgetCents: 0 } };return q.view==="summary"?advertiserDashboardPage(empty,q):empty;}
+        if (!prof) {const empty={ campaigns: [], series:advertiserSeries([],[]),summary: { totalCampaigns: 0, totalGroups: 0, publishedGroups: 0, potentialReach: 0, totalBudgetCents: 0 } };return q.view==="summary"?advertiserDashboardPage(empty,q):empty;}
         advId = prof.advertiser_id;
       } else {
         m.role(a, "ADVERTISER");
       }
       const advActor: Actor = { id: advId, role: "ADVERTISER", name: a.name };
       if(q.view==="summary"){
-        const campaigns=await query(model=>model.campaignOverviewRows(advActor));
+        const {campaigns,series}=await query(async model=>{
+          const campaigns=await model.campaignOverviewRows(advActor);
+          const created=await all(model.db,"SELECT to_char(created_at AT TIME ZONE 'America/Sao_Paulo','YYYY-MM-DD') AS day,count(*)::int AS value FROM campaigns WHERE advertiser_id=$1 AND created_at>=now()-interval '30 days' GROUP BY 1 ORDER BY 1",[advId]);
+          const published=await all(model.db,"WITH first_publication AS (SELECT p.id,p.members,min(e.occurred_at) AS published_at FROM proposals p JOIN campaigns c ON c.id=p.campaign_id JOIN proposal_events e ON e.proposal_id=p.id WHERE c.advertiser_id=$1 AND e.next_status IN ('PUBLISHED','SETTLED') GROUP BY p.id,p.members) SELECT to_char(published_at AT TIME ZONE 'America/Sao_Paulo','YYYY-MM-DD') AS day,count(*)::int AS count,coalesce(sum(members),0)::bigint AS reach FROM first_publication WHERE published_at>=now()-interval '30 days' GROUP BY 1 ORDER BY 1",[advId]);
+          return {campaigns,series:advertiserSeries(created.map(r=>({day:r.day,value:Number(r.value)})),published.map(r=>({day:r.day,count:Number(r.count),reach:Number(r.reach)})))};
+        });
         const summary={totalCampaigns:campaigns.length,totalGroups:campaigns.reduce((n,c)=>n+c.groupsTotal,0),publishedGroups:campaigns.reduce((n,c)=>n+c.groupsPublished,0),potentialReach:campaigns.reduce((n,c)=>n+c.potentialReach,0),totalBudgetCents:campaigns.reduce((n,c)=>n+c.budget_cents,0)};
-        return advertiserDashboardPage({campaigns,summary},q);
+        return advertiserDashboardPage({campaigns,summary,series},q);
       }
       const reports=await query(async model=>q.campaignId?[await model.report(advActor,sid.parse(q.campaignId))]:model.reports(advActor));
       const out = reports.map(rep => {
