@@ -4,6 +4,14 @@
   "bunVersion": "1.4.x",
   "installCommand": "bun install --frozen-lockfile",
   "buildCommand": "bun run typecheck && bun --no-env-file scripts/test-isolated.ts && bun run build && bun scripts/check-web-build.ts",
+  "daemons": {
+    "markbot": {
+      "root": ".",
+      "entrypoint": "Dockerfile.daemon",
+      "instances": { "gru1": 1 },
+      "resources": { "requests": { "memory": "1Gi" } }
+    }
+  },
   "headers": [
     {
       "source": "/(.*)",

@@ -174,12 +174,13 @@ export class ConnectionService {
   const previous=map.get(cid);requireThat(!previous||!["WAITING","CONNECTED","RECONNECTING"].includes(previous.status),"SESSION_ALREADY_ACTIVE");
   storeKey=previous?.storeKey??(saved.includes(cid)?cid:saved.includes("legacy")?"legacy":cid);
   if(previous)await this.stop(previous);
+  await this.store.setResumeEnabled(a.id,storeKey,true);
  }else{
   requireThat(this.totalSessions()<32,"SESSION_CAPACITY_REACHED",429);
   requireThat(map.size<10,"SESSION_CAPACITY_REACHED",429);
   const saved=await this.store.list(a.id);
   cid=id();
-  storeKey=!map.size&&!saved.includes("legacy")?"legacy":cid;
+  storeKey=this.store.legacyFirst&&!map.size&&!saved.includes("legacy")?"legacy":cid;
  }
  const s:Session={id:cid,storeKey,owner:a.id,status:"WAITING",qr:null,code:null,error:null,expiresAt:Date.now()+180000,attempts:0,selected:new Map(),groups:new Map(),phone:input.phone,codeRequested:false,resuming:!!input.resume};
  map.set(cid,s);
@@ -292,7 +293,7 @@ export class ConnectionService {
  newMessageId(a:Actor,connectionId?:string){const s=this.pick(a.id,connectionId);this.admin(a);requireThat(s?.status==="CONNECTED"&&s.socket,"NOT_CONNECTED");return generateMessageIDV2(s.socket.user?.id)}
  async sendSelectedTest(a:Actor,identity:string,key:string,messageId:string){requireThat(this.enabled(),"LAB_DISABLED",403);const s=this.byIdentity(a.id,identity),socket=s?.socket,g=await this.selectedDestination(a,key);requireThat(s&&socket&&this.current(s)&&s.socket===socket&&s.selected.has(key),"NOT_CONNECTED");const sent=await socket.sendMessage(g.id,{text:"MarkBot · mensagem de laboratório autorizada pelo administrador. Não é uma campanha comercial.",linkPreview:null},{messageId,useCachedGroupMetadata:false});requireThat(sent?.key.id===messageId,"LAB_SEND_UNCERTAIN");return messageId}
  async deselect(a:Actor,key:string){this.admin(a);const s=this.findSessionForGroup(a.id,key),identity=s?.status==="CONNECTED"?hash(this.selfJid(s)!):null;requireThat(s&&identity,"NOT_CONNECTED");await this.destinations.remove(a.id,identity,key);s.selected.delete(key);return this.status(a,s.id)}
- async pause(a:Actor,connectionId?:string){this.admin(a);const s=this.pick(a.id,connectionId);requireThat(s,"NOT_CONNECTED",404);s.status="PAUSED";await this.stop(s);return this.view(s)}
+ async pause(a:Actor,connectionId?:string){this.admin(a);const s=this.pick(a.id,connectionId);requireThat(s,"NOT_CONNECTED",404);await this.store.setResumeEnabled(a.id,s.storeKey??s.id,false);s.status="PAUSED";await this.stop(s);return this.view(s)}
  async disconnect(a:Actor,connectionId?:string){this.admin(a);
   if(connectionId==="all"){
    const map=this.ownerMap(a.id);if(map){for(const s of [...map.values()]){map.delete(s.id);await this.stop(s,true);await this.store.remove(a.id,s.id);}this.sessions.delete(a.id);}

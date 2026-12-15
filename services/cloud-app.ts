@@ -6,6 +6,7 @@ import {DistributedAdmission} from "./distributed-admission";
 import {ReadSide} from "../packages/db/read-side";
 import {WorkerLease} from "../packages/db/redis";
 import {RequestSecurity} from "./request-security";
+import {anonymousConnector,callCloudDaemon,rpcRedis,rpcReady} from "./cloud-rpc";
 let application:Promise<ReturnType<typeof buildApp>>|undefined;
 const unavailable=(error:string,status=503)=>Response.json({error},{status,headers:{"Cache-Control":"no-store"}});
 export function cloudConfiguration(env:Record<string,string|undefined>){
@@ -28,14 +29,21 @@ export async function cloudHandle(request:Request){
  // Serverless instances never start live sockets, local onboarding,
  // real payment webhooks, or ephemeral filesystem media storage.
  if(path.startsWith("/v1/local/")||path.startsWith("/webhooks/")||path.startsWith("/r/"))return unavailable("CLOUD_FEATURE_DISABLED",403);
+ if(path.startsWith("/v1/media")||path.includes("/creative-media/")||path.includes("/pix-settings"))return unavailable("PERSISTENT_STORAGE_REQUIRED");
+ if(path.startsWith("/v1/")&&process.env.MARKBOT_CLOUD_KEY&&cloudConfiguration(process.env))return callCloudDaemon(request);
  // Anonymous visitors can discover pairing availability without learning any
  // account state. A serverless deployment cannot create a persistent socket.
- if(path==="/v1/connector/whatsapp"&&request.method==="GET"&&!request.headers.has("authorization"))return Response.json({status:"IDLE",enabled:false,connections:[],qrAvailable:false,code:null,saved:false,reason:"PERSISTENT_CONNECTOR_REQUIRED"},{headers:{"Cache-Control":"no-store"}});
+ if(path==="/v1/connector/whatsapp"&&request.method==="GET"&&!request.headers.has("authorization"))return anonymousConnector(false);
  if(path.startsWith("/v1/connector/whatsapp")&&request.method!=="GET")return unavailable("PERSISTENT_CONNECTOR_REQUIRED");
- if(path.startsWith("/v1/media")||path.includes("/creative-media/")||path.includes("/pix-settings"))return unavailable("PERSISTENT_STORAGE_REQUIRED");
  if(path!=="/health"&&!path.startsWith("/v1/"))return unavailable("NOT_FOUND",404);
  try{
   if(!application)application=initialize().catch(e=>{application=undefined;throw e;});
-  return (await application).handle(request);
+  const response=await (await application).handle(request);
+  if(path==="/health"&&response.ok&&process.env.MARKBOT_CLOUD_KEY){
+   const redis=rpcRedis(process.env.REDIS_URL!);redis.on("error",()=>{});
+   let connectorReady=false;try{await redis.connect();connectorReady=!!await redis.get(rpcReady);}catch{}finally{redis.disconnect();}
+   return Response.json({...await response.json(),realWhatsApp:connectorReady,connectorReady},{headers:{"Cache-Control":"no-store"}});
+  }
+  return response;
  }catch(e){console.error("Cloud application unavailable",e instanceof Error?e.name:"unknown");return unavailable("CLOUD_CONFIGURATION_OR_DEPENDENCY_UNAVAILABLE");}
 }

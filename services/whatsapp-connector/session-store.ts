@@ -4,13 +4,24 @@ import {join} from "node:path";
 import {BufferJSON,initAuthCreds,proto,type AuthenticationState,type SignalDataTypeMap} from "baileys";
 import {requireThat} from "../../packages/domain";
 type Saved={creds:AuthenticationState["creds"];keys:Record<string,unknown>};
+export interface SealedStorage{
+ key:Buffer;
+ list(owner:string):Promise<string[]>;
+ read(owner:string,connectionId:string):Promise<Buffer|null>;
+ write(owner:string,connectionId:string,blob:Buffer):Promise<void>;
+ remove(owner:string,connectionId:string):Promise<void>;
+ setResumeEnabled?(owner:string,connectionId:string,enabled:boolean):Promise<void>;
+}
 export class SessionStore {
  private key?:Buffer;
- constructor(private root=process.env.CONNECTOR_DIR??".data/connector"){}
+ constructor(private root=process.env.CONNECTOR_DIR??".data/connector",private storage?:SealedStorage){}
+ get legacyFirst(){return !this.storage;}
+ async setResumeEnabled(owner:string,connectionId:string,enabled:boolean){this.file(owner,connectionId);await this.storage?.setResumeEnabled?.(owner,connectionId,enabled);}
  private file(owner:string,connectionId?:string){requireThat(/^[a-f0-9-]{36}$/.test(owner),"INVALID_OWNER");if(!connectionId||connectionId==="legacy")return join(this.root,owner+".sealed");requireThat(/^[a-f0-9-]{36}$/.test(connectionId),"INVALID_CONNECTION");return join(this.root,owner+"."+connectionId+".sealed")}
  private aad(owner:string,connectionId?:string){return Buffer.from(connectionId&&connectionId!=="legacy"?owner+":"+connectionId:owner)}
  async list(owner:string):Promise<string[]>{
   requireThat(/^[a-f0-9-]{36}$/.test(owner),"INVALID_OWNER");
+  if(this.storage)return this.storage.list(owner);
   let entries:string[];try{entries=await readdir(this.root)}catch(e){if((e as NodeJS.ErrnoException).code==="ENOENT")return [];throw e}
   const out:string[]=[];
   for(const name of entries){
@@ -19,14 +30,14 @@ export class SessionStore {
   }
   return out;
  }
- private async secret(){if(this.key)return this.key;await mkdir(this.root,{recursive:true,mode:0o700});const path=join(this.root,"master.key");try{await writeFile(path,randomBytes(32),{flag:"wx",mode:0o600})}catch(e){if((e as NodeJS.ErrnoException).code!=="EEXIST")throw e}const key=await readFile(path);requireThat(key.length===32,"SESSION_STORE_UNREADABLE");return this.key=key}
+ private async secret(){if(this.storage){requireThat(this.storage.key.length===32,"SESSION_STORE_UNREADABLE");return this.storage.key;}if(this.key)return this.key;await mkdir(this.root,{recursive:true,mode:0o700});const path=join(this.root,"master.key");try{await writeFile(path,randomBytes(32),{flag:"wx",mode:0o600})}catch(e){if((e as NodeJS.ErrnoException).code!=="EEXIST")throw e}const key=await readFile(path);requireThat(key.length===32,"SESSION_STORE_UNREADABLE");return this.key=key}
  async load(owner:string,connectionId?:string):Promise<Saved|null>{
   let cid=connectionId;
   if(!cid){const ids=await this.list(owner);cid=ids.includes("legacy")?"legacy":ids[0];if(!cid)return null;}
-  let b:Buffer;try{b=await readFile(this.file(owner,cid))}catch(e){if((e as NodeJS.ErrnoException).code==="ENOENT")return null;throw e}requireThat(b.length>28,"SESSION_STORE_UNREADABLE");const d=createDecipheriv("aes-256-gcm",await this.secret(),b.subarray(0,12));d.setAAD(this.aad(owner,cid));d.setAuthTag(b.subarray(12,28));return JSON.parse(Buffer.concat([d.update(b.subarray(28)),d.final()]).toString("utf8"),BufferJSON.reviver)
+  const path=this.file(owner,cid);let b:Buffer|null;try{b=this.storage?await this.storage.read(owner,cid):await readFile(path)}catch(e){if((e as NodeJS.ErrnoException).code==="ENOENT")return null;throw e}if(!b)return null;requireThat(b.length>28,"SESSION_STORE_UNREADABLE");const d=createDecipheriv("aes-256-gcm",await this.secret(),b.subarray(0,12));d.setAAD(this.aad(owner,cid));d.setAuthTag(b.subarray(12,28));return JSON.parse(Buffer.concat([d.update(b.subarray(28)),d.final()]).toString("utf8"),BufferJSON.reviver)
  }
- async save(owner:string,state:Saved,connectionId?:string){const iv=randomBytes(12),c=createCipheriv("aes-256-gcm",await this.secret(),iv);c.setAAD(this.aad(owner,connectionId));const enc=Buffer.concat([c.update(JSON.stringify(state,BufferJSON.replacer)),c.final()]);const path=this.file(owner,connectionId),temp=path+"."+randomBytes(8).toString("hex")+".tmp";try{const file=await open(temp,"wx",0o600);try{await file.writeFile(Buffer.concat([iv,c.getAuthTag(),enc]));await file.sync()}finally{await file.close()}await rename(temp,path)}finally{await rm(temp,{force:true}).catch(()=>{})}}
- async remove(owner:string,connectionId?:string){await rm(this.file(owner,connectionId),{force:true})}
+ async save(owner:string,state:Saved,connectionId?:string){const iv=randomBytes(12),c=createCipheriv("aes-256-gcm",await this.secret(),iv);c.setAAD(this.aad(owner,connectionId));const enc=Buffer.concat([c.update(JSON.stringify(state,BufferJSON.replacer)),c.final()]);const path=this.file(owner,connectionId),blob=Buffer.concat([iv,c.getAuthTag(),enc]);if(this.storage){await this.storage.write(owner,connectionId??"legacy",blob);return}const temp=path+"."+randomBytes(8).toString("hex")+".tmp";try{const file=await open(temp,"wx",0o600);try{await file.writeFile(blob);await file.sync()}finally{await file.close()}await rename(temp,path)}finally{await rm(temp,{force:true}).catch(()=>{})}}
+ async remove(owner:string,connectionId?:string){const path=this.file(owner,connectionId);if(this.storage)await this.storage.remove(owner,connectionId??"legacy");else await rm(path,{force:true})}
  async sealPix(owner:string,value:string){const iv=randomBytes(12),c=createCipheriv("aes-256-gcm",await this.secret(),iv);c.setAAD(Buffer.from("pix:"+owner));return Buffer.concat([iv,c.update(value,"utf8"),c.final(),c.getAuthTag()]).toString("base64")}
  async auth(owner:string,resume:boolean,connectionId?:string){
  const saved=resume?await this.load(owner,connectionId):null;requireThat(!resume||saved,"NO_SAVED_SESSION",404);
