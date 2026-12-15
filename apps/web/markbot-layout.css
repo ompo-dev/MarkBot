@@ -3,9 +3,6 @@ html,body,#markbot-root{height:100%;width:100%;margin:0;min-width:0}
 body{background:var(--johnbot-bg-canvas);color:var(--johnbot-text-primary);font:var(--johnbot-text-md)/1.5 var(--johnbot-font-sans)}
 .markbot-app-frame{height:100dvh;min-height:0;width:100%;overflow:hidden}
 .markbot-loading{min-height:100dvh;display:grid;place-content:center;padding:var(--johnbot-space-4)}
-.mb-cloud-access{min-width:0;margin-block:8px;color:var(--johnbot-text-primary)}
-.mb-cloud-access>summary{cursor:pointer;font-weight:500;color:var(--johnbot-text-secondary)}
-.mb-cloud-access>form{padding-block:12px;max-width:400px}
 .markbot-app-frame .settings-page{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
 .markbot-app-frame .settings-page-nav{display:none}
 .whatsapp-link-qr>img{display:block;margin-inline:auto;border-radius:var(--johnbot-radius-lg)}
