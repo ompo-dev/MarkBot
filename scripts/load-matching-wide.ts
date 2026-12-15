@@ -60,6 +60,41 @@ try{
   assert.equal(secondMemo.metrics.misses,1);
   assert.ok(after.count>0);
  }finally{secondMemo.close();}
- const result={destinations:N,reference,samples,match,cache:memo.metrics,redisCrossProcessHit:true,changedInventoryCacheMiss:true,passed:true};
+ let burst:null|Record<string,unknown>=null;
+ if(process.argv.includes("--burst")){
+  // All advertisers compete for the same active inventory, not disjoint cities.
+  const count=24;
+  const buyers=await Promise.all(Array.from({length:count},async()=>{
+   const actor=await m.createUser("Wide burst advertiser","ADVERTISER");
+   const c=await m.createCampaign(actor,{category:input.category,geo,scheduledAt:at,desiredAudience:input.desiredAudience,budgetCents:input.budgetCents,title:"Wide burst",mode:"SIMULATED"});
+   const r=await m.addCreative(actor,c.id,{text:"Wide shared market",media:[],presentation:"TEXT"});await m.approveCreative(actor,c.id,r.id,r.hash);
+   return {actor,c};
+  }));
+  const started=performance.now();
+  const runs=await Promise.all(buyers.map(async({actor,c})=>{
+   const t=performance.now(),r=await m.match(actor,c.id);
+   assert.ok(r.estimatedCents<=input.budgetCents&&r.offers>0);
+   return {campaign:c.id,ms:performance.now()-t,...r};
+  }));
+  const elapsedMs=performance.now()-started,latencies=runs.map(r=>r.ms).sort((a,b)=>a-b);
+  const ids=buyers.map(x=>x.c.id);
+  const offers=await all(db,"SELECT p.id,p.destination_id,p.campaign_id,p.slot_at,o.id AS notification_id FROM proposals p JOIN outbox o ON o.proposal_id=p.id WHERE p.campaign_id=ANY($1::text[]) AND p.status='OFFERED' AND o.kind='PROPOSAL'",[ids]);
+  assert.equal(offers.length,runs.reduce((s,r)=>s+r.offers,0));
+  assert.equal(new Set(offers.map(o=>o.campaign_id+":"+o.destination_id+":"+o.slot_at)).size,offers.length);
+  const grouped=new Map<string,typeof offers>();
+  for(const o of offers){const k=o.destination_id+":"+o.slot_at;grouped.set(k,[...(grouped.get(k)??[]),o]);}
+  const rivals=[...grouped.values()].find(o=>o.length>=2);
+  assert.ok(rivals,"SHARED_MARKET_MUST_HAVE_COMPETING_OFFERS");
+  const pair=rivals.slice(0,2);
+  await Promise.all(pair.map(o=>m.ack(admin,o.notification_id)));
+  const race=await Promise.allSettled(pair.map(o=>m.decide(admin,o.id,"APPROVE")));
+  assert.equal(race.filter(r=>r.status==="fulfilled").length,1);
+  const rejection=race.find(r=>r.status==="rejected");
+  assert.ok(rejection?.status==="rejected"&&String(rejection.reason).includes("DESTINATION_UNAVAILABLE"));
+  const duplicates=await all(db,"SELECT destination_id,slot_at FROM proposals WHERE campaign_id=ANY($1::text[]) AND status IN ('HELD','PAYMENT_LOCK','BOOKED','PUBLISHED','SETTLED') GROUP BY 1,2 HAVING count(*)>1",[ids]);
+  assert.equal(duplicates.length,0);
+  burst={campaigns:count,elapsedMs,p50:latencies[Math.ceil(count*.5)-1],p95:latencies[Math.ceil(count*.95)-1],p99:latencies[count-1],offers:offers.length,budgetViolations:0,duplicateReservations:duplicates.length,competingApprovalAccepted:1,competingApprovalRejected:1};
+ }
+ const result={destinations:N,reference,samples,match,burst,cache:memo.metrics,redisCrossProcessHit:true,changedInventoryCacheMiss:true,passed:true};
  await writeFile("/results/matching-wide.json",JSON.stringify(result,null,2));console.log(JSON.stringify(result));
 }finally{memo.close();await db.close()}

@@ -1,7 +1,10 @@
 name: MarkBot CI
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
+concurrency:
+  group: markbot-ci-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   validate:
     runs-on: ubuntu-latest
@@ -11,10 +14,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
       - run: bun install --frozen-lockfile
       - run: bun audit --audit-level=high
       - run: bun scripts/secret-policy.ts --history
       - run: bun run typecheck
       - run: bun test
       - run: bun run build:web
+      - name: Verify Vercel build output
+        run: bun scripts/check-web-build.ts
 

@@ -75,7 +75,8 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
   const remoteActor=async(request:Request):Promise<Actor>=>{
     const existing=requestActors.get(request);if(existing)return existing;
     const config={host:process.env.MARKBOT_REMOTE_HOST,login:process.env.MARKBOT_REMOTE_VIEWER,adminId:process.env.MARKBOT_REMOTE_ADMIN_ID,proxySecret:process.env.MARKBOT_REMOTE_PROXY_SECRET};
-    requireThat(request.method==='GET'&&canViewRemote(request.headers,config),'REMOTE_VIEW_FORBIDDEN',403);
+    const target=new URL(request.url);
+    requireThat(request.method==='GET'&&canViewRemote(request.headers,config,Date.now(),request.method,target.pathname+target.search),'REMOTE_VIEW_FORBIDDEN',403);
     const actor=await one(m.db,"SELECT id,name,role FROM users WHERE id=$1 AND active=true AND role='ADMIN'",[config.adminId]);
     requireThat(actor,'REMOTE_VIEW_UNAVAILABLE',403);security.account(actor.id,false,new URL(request.url).pathname);await distributed?.account(actor.id,false,new URL(request.url).pathname);requestActors.set(request,actor as Actor);return actor as Actor;
   };

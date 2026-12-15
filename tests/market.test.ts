@@ -614,6 +614,7 @@ test("tracking rejects sandbox, attributes a verified test fixture without expos
   const original={text:"Pizza",link:"https://example.com/pizza"};
   const prepared=await publicationCreative(db,link.delivery_id,original,"https://ads.example.com");
   expect(prepared.content.link).toBe("https://ads.example.com/r/"+link.id);expect(original.link).toBe("https://example.com/pizza");
+  await expect(publicationCreative(db,link.delivery_id,{...original,link:"https://example.com/changed"},"https://ads.example.com")).rejects.toThrow("TRACKING_CREATIVE_CONFLICT");
   now=Date.parse(f.scheduledAt);await m.tick();
   await expect(clickRedirect(db,link.id)).rejects.toThrow("NOT_FOUND");
   // In-memory test fixture only. Production cannot mark sandbox deliveries as verified.
@@ -789,6 +790,9 @@ test("full commercial flow, balanced ledger, no duplicate payment or publication
     payout.id,
   );
   expect((await m.earnings(f.admin)).availableCents).toBe(12500);
+  await expect(m.payout(f.admin,1001,"payout:"+f.admin.id)).rejects.toThrow("PAYOUT_REQUEST_CONFLICT");
+  const otherAdmin=await m.createUser("Payout isolation","ADMIN");
+  await expect(m.payout(otherAdmin,1000,"payout:"+f.admin.id)).rejects.toThrow("PAYOUT_REQUEST_CONFLICT");
 }, 30000);
 test("ownership and role checks", async () => {
   const f = await setup(),
@@ -835,6 +839,32 @@ test("late payment never schedules publication", async () => {
   const r = await m.report(f.adv, f.c.id);
   expect(r.campaign.status).toBe("REFUND_REVIEW");
   expect(r.simulatedPublications).toBe(0);
+  const refunded=await m.confirmLateRefund(f.op,p.id);
+  expect(refunded.status).toBe("REFUNDED");
+  expect((await m.payment(f.op,p.providerRef,p.amountCents,"late-repeat:"+p.id)).status).toBe("REFUNDED");
+  expect((await m.report(f.adv,f.c.id)).campaign.status).toBe("REFUNDED");
+});
+test("payment receipt cannot be replayed against another payment",async()=>{
+ const f=await setup(),g=await setup(),a=await reserve(f),b=await reserve(g),event="bound:"+id();
+ expect((await m.payment(f.op,a.p.providerRef,a.p.amountCents,event)).status).toBe("PAID");
+ expect((await m.payment(f.op,a.p.providerRef,a.p.amountCents,event)).duplicate).toBe(true);
+ await expect(m.payment(g.op,b.p.providerRef,b.p.amountCents,event)).rejects.toThrow("PAYMENT_EVENT_CONFLICT");
+ expect((await one(db,"SELECT status FROM payments WHERE id=$1",[b.p.id])).status).toBe("PENDING");
+});
+test("reconciliation detects a one-cent allocation discrepancy without mutating the ledger",async()=>{
+ const f=await setup(),{p}=await reserve(f);
+ await m.payment(f.op,p.providerRef,p.amountCents,"reconcile:"+id());
+ const {reconcileFinancialState}=await import("../services/financial-reconciliation");
+ const baseline=await reconcileFinancialState(db);
+ const before=(await one(db,"SELECT unused_refund_cents FROM payments WHERE id=$1",[p.id])).unused_refund_cents;
+ await db.query("UPDATE payments SET unused_refund_cents=unused_refund_cents+1 WHERE id=$1",[p.id]);
+ try{
+  const bad=await reconcileFinancialState(db);
+  expect(bad.consistent).toBe(false);
+  expect(bad.anomalies.invalidPaymentAllocation).toBe(baseline.anomalies.invalidPaymentAllocation+1);
+  expect(bad.anomalies.unbalancedLedger).toBe(baseline.anomalies.unbalancedLedger);
+ }finally{await db.query("UPDATE payments SET unused_refund_cents=$2 WHERE id=$1",[p.id,before]);}
+ expect((await reconcileFinancialState(db)).anomalies).toEqual(baseline.anomalies);
 });
 test("revocation after paid blocks dispatch and creates refund liability", async () => {
   const f = await setup();

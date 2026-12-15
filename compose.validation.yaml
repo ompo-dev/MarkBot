@@ -144,7 +144,7 @@ services:
       DATABASE_URL: postgresql://markbot:isolated-review-only@postgres:5432/markbot_load
       MARKBOT_DB_MANAGED_SCHEMA: "false"
       SECURITY_RUNTIME_URL: postgresql://markbot_runtime:1111111111111111111111111111111111111111111111111111111111111111@postgres:5432/markbot_load
-      SECURITY_READ_URL: postgresql://markbot_readonly:2222222222222222222222222222222222222222222222222222222222222222@postgres:5432/markbot_load
+      SECURITY_READ_URL: postgresql://markbot_readonly:2222222222222222222222222222222222222222222222222222222222222222@postgres-read:5432/markbot_load
     volumes: *source
     networks: [isolated]
 networks:

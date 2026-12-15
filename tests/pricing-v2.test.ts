@@ -1,7 +1,20 @@
 import {expect,test} from "bun:test";
 import {quoteV2,pricingV2} from "../packages/pricing";
 import {selectInventory} from "../packages/pricing/inventory";
+import {InventoryMemo} from "../packages/pricing/cache";
 const neutral={geo:0,category:0,scarcity:0,time:0,urgency:0,complexity:0};
+test("identical concurrent solver requests coalesce without sharing caller-specific destination objects",async()=>{
+ const memo=new InventoryMemo();
+ try{
+  const rows=Array.from({length:100},(_,i)=>({d:{id:String(i),members:100,marker:"a"},price:{gross:1000}}));
+  const results=await Promise.all(Array.from({length:32},(_,i)=>memo.select(rows.map(r=>({...r,d:{...r.d,marker:String(i)}})),20000,1000,false)));
+  expect(memo.metrics.misses).toBe(1);
+  expect(memo.metrics.coalesced).toBe(31);
+  for(const [i,r] of results.entries()){
+   expect(r.cost).toBe(10000);expect(r.coverage).toBe(1000);expect(r.selected.every(x=>x.d.marker===String(i))).toBe(true);
+  }
+ }finally{memo.close();}
+});
 test("V2 prices preserve integer cents, minimum payouts and contribution at every IAP",()=>{
   expect(quoteV2(1000,1000,0,neutral).gross).toBe(15000);
   expect(quoteV2(1000,1000,0,{geo:1,category:1,scarcity:1,time:1,urgency:1,complexity:1}).gross).toBe(25500);

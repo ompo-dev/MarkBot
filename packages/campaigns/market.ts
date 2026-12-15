@@ -1020,14 +1020,19 @@ export class Market {
               ["CREATED", "CONFIRMED"].includes(provider.state),
         "PAYMENT_PROVIDER_MISMATCH",
       );
-      const receipt=await one(q,"INSERT INTO inbox(source,event_id) VALUES('PAYMENT_SANDBOX',$1) ON CONFLICT DO NOTHING RETURNING event_id",[eventId]);
-      if(!receipt)return {status:p.status,duplicate:true};
-      if (p.status === "PAID" || p.status === "LATE_PAYMENT_REFUND_REQUIRED")
+      const fingerprint=hash(canonicalJson({paymentId:p.id,amount,source}));
+      const receipt=await one(q,"INSERT INTO inbox(source,event_id,resource_id,payload_hash) VALUES('PAYMENT_SANDBOX',$1,$2,$3) ON CONFLICT DO NOTHING RETURNING event_id",[eventId,p.id,fingerprint]);
+      if(!receipt){
+        const prior=await one(q,"SELECT resource_id,payload_hash FROM inbox WHERE source='PAYMENT_SANDBOX' AND event_id=$1",[eventId]);
+        requireThat(prior?.resource_id===p.id&&prior.payload_hash===fingerprint,"PAYMENT_EVENT_CONFLICT",409);
+        return {status:p.status,duplicate:true};
+      }
+      if (["PAID","LATE_PAYMENT_REFUND_REQUIRED","REFUNDED"].includes(p.status))
         return { status: p.status, duplicate: true };
       if(p.upfront){
         const c=await one(q,"SELECT * FROM campaigns WHERE id=$1",[p.campaign_id]);
         if(p.status!=="PENDING"||time(p.expires_at)<=this.now()||time(c.scheduled_at)<=this.now()+hours(12)||c.status!=="WAIT_PAYMENT"){
-          await q.query("UPDATE payments SET status='LATE_PAYMENT_REFUND_REQUIRED',unused_refund_cents=amount_cents WHERE id=$1",[p.id]);
+          await q.query("UPDATE payments SET status='LATE_PAYMENT_REFUND_REQUIRED',paid_at=$2,unallocated_cents=0,unused_refund_cents=amount_cents WHERE id=$1",[p.id,iso(this.now())]);
           await q.query("UPDATE campaigns SET status='REFUND_REVIEW' WHERE id=$1",[p.campaign_id]);
           return {status:"LATE_PAYMENT_REFUND_REQUIRED",sandbox:true};
         }
@@ -1052,8 +1057,8 @@ export class Market {
         )
       ) {
         await q.query(
-          "UPDATE payments SET status='LATE_PAYMENT_REFUND_REQUIRED' WHERE id=$1",
-          [p.id],
+          "UPDATE payments SET status='LATE_PAYMENT_REFUND_REQUIRED',paid_at=$2,unused_refund_cents=amount_cents WHERE id=$1",
+          [p.id,iso(this.now())],
         );
         await q.query(
           "UPDATE proposals SET status='CANCELLED' WHERE campaign_id=$1 AND status='PAYMENT_LOCK'",
@@ -1441,10 +1446,13 @@ export class Market {
     return this.db.tx(async (q) => {
       const old = await one(
         q,
-        "SELECT * FROM payouts WHERE request_key=$1 AND admin_id=$2",
-        [key, a.id],
+        "SELECT * FROM payouts WHERE request_key=$1",
+        [key],
       );
-      if (old) return old;
+      if (old) {
+        requireThat(old.admin_id===a.id&&old.amount_cents===amount,"PAYOUT_REQUEST_CONFLICT",409);
+        return {id:old.id,status:old.status,amountCents:old.amount_cents};
+      }
       const e = await one(
         q,
         "SELECT COALESCE(-SUM(amount_cents),0)::int AS cents FROM ledger WHERE account=$1",

@@ -5,3 +5,5 @@ WITH first_run AS (
 UPDATE users SET session_expires_at=now()+interval '7 days'
 WHERE role='ADMIN' AND name='Administrador WhatsApp local' AND session_expires_at IS NULL AND EXISTS(SELECT 1 FROM first_run);
 CREATE INDEX IF NOT EXISTS media_user_quota_idx ON media(user_id);
+ALTER TABLE inbox ADD COLUMN IF NOT EXISTS resource_id text;
+ALTER TABLE inbox ADD COLUMN IF NOT EXISTS payload_hash text;
