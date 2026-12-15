@@ -20,7 +20,7 @@ jobs:
       - run: bun audit --audit-level=high
       - run: bun scripts/secret-policy.ts --history
       - run: bun run typecheck
-      - run: bun test
+      - run: bun --no-env-file scripts/test-isolated.ts
       - run: bun run build:web
       - name: Verify Vercel build output
         run: bun scripts/check-web-build.ts

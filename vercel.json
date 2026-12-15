@@ -2,7 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "installCommand": "bun install --frozen-lockfile",
-  "buildCommand": "bun run typecheck && env -u DATABASE_URL -u REDIS_URL -u READ_DATABASE_URL -u MARKBOT_DB_MANAGED_SCHEMA MARKBOT_MODE=test MARKBOT_CONNECTOR_LAB=false MARKBOT_AI_AVAILABLE=false bun test && bun run build:web && bun scripts/check-web-build.ts",
+  "buildCommand": "bun run typecheck && bun --no-env-file scripts/test-isolated.ts && bun run build:web && bun scripts/check-web-build.ts",
   "outputDirectory": "apps/web/dist",
   "headers": [
     {
