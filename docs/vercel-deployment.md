@@ -30,4 +30,33 @@ Supabase project `MarkBot` (São Paulo, ref `eziepnxodzirzomzpjit`) has all 14 s
 Cloud runtime requires `DATABASE_URL` for the restricted role and `MARKBOT_DB_CA_PEM` containing the official Supabase root CA PEM. TLS verification remains enabled. Verify the Supabase project ref before provisioning credentials: on 2026-12-15, the installed Vercel Supabase resource pointed to a different project. Do not run migrations or application writes against that resource. The application now uses the directly configured PostgreSQL URL, not the automatic integration variables. Redis PING and cloud API health passed; the restricted runtime login is still a release gate. Bundle Elysia with Next.js so its router dependency is included in the deployed function.
 The daemon is configured for one 1 GiB instance in gru1. Daemons are a Vercel beta
 feature; check actual team quota and billing before treating the process as always-on.
+
+## Dashboard data flow
+
+Reads: React components subscribe to Zustand's in-memory query store. Next.js
+authenticates every eligible dashboard summary against PostgreSQL, then looks up
+an encrypted, versioned Next Data Cache snapshot; on miss it consults Redis, and
+on a second miss uses the existing authenticated daemon API and PostgreSQL.
+The returned snapshot fills Redis, then Next, then Zustand. All browser responses
+remain private/no-store; secrets and plaintext private snapshots are not cached
+in the framework or Redis. Only the bounded admin/advertiser summaries qualify;
+QR, connection status, user/owner permissions, details, media, arbitrary searches
+and financial operations bypass the server snapshot cache.
+
+Writes: components call the Zustand mutation action, Next routes the command
+through encrypted Redis RPC, and the existing domain transaction commits in
+PostgreSQL. Relevant committed mutations bump the shared cache generation,
+including daemon workers and self-chat. Rollbacks and zero-row updates do not
+invalidate. Zustand invalidates/refetches after commands and ignores responses
+from old generations. Real and demo transports have separate stores; private
+state is not persisted in browser storage and clears on session/account changes.
+
+Redis uses at most 32 fixed snapshot slots (128 KiB each), with AES-GCM scope and
+version binding and a hard 15-second expiry. The Next Data Cache key includes the
+daemon instance, generation, scope and time bucket. Authentication is never
+cached. The generation is deliberately global for cross-account marketplace
+consistency. Direct SQL writes outside the daemon and failed invalidation are
+covered by the hard TTL, not immediate invalidation. Live WhatsApp metadata
+retains the connector's own refresh policy. No new services or environment
+variables are required.
 Keep production/preview isolated when the persistent API is deployed.

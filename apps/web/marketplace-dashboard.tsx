@@ -1,4 +1,5 @@
 import React,{useState,useEffect,useRef} from 'react';
+import {useDashboardQuery as useQuery,dataStore} from './data-store';
 import {createPortal} from 'react-dom';
 const MetricsTarget=React.createContext<HTMLElement|null>(null);
 function MetricsRegion({children}:{children:React.ReactNode}){const target=React.useContext(MetricsTarget);const content=<div className="mb-section mb-metrics-region">{children}</div>;return target?createPortal(content,target):content;}
@@ -51,29 +52,6 @@ const categoryLabels:Record<string,string>={FOOD:'Alimentação',RETAIL:'Comérc
 function AdPreview({p,scope='proposal'}:{p:{id:string;title:string;category?:string;slot_at?:string;scheduled_at?:string;schedule_preference?:string|null;preview?:CreativePreview|null};scope?:'proposal'|'campaign'}){const v=p.preview,format=v?creativeFormat(v):'TEXT',at=p.slot_at??p.scheduled_at;return <div className="mb-preview"><div className="mb-between mb-wrap"><Heading size="sm">Detalhes do anúncio</Heading>{v?.text&&<CopyButton value={v.text} label="Copiar texto" copiedLabel="Copiado" size="xs"/>}</div><div className="mb-creative-meta"><div><Text tone="muted" variant="caption">Formato</Text><Text>{v?formatLabels[format]??format:'Não definido'}</Text></div><div><Text tone="muted" variant="caption">Categoria</Text><Text>{p.category?categoryLabels[p.category]??p.category:'Não definida'}</Text></div><div><Text tone="muted" variant="caption">Publicação prevista</Text><Text>{at?date(at):'Não definidos'}</Text></div></div>{p.schedule_preference&&<div><Text tone="muted" variant="caption">Período e horários solicitados</Text><Text>{p.schedule_preference}</Text></div>}<Text tone="muted" variant="caption">Prévia da mensagem</Text>{v?<WhatsAppAdPreview creative={v} id={p.id} scope={scope} at={at}/>:<Text tone="muted">Criativo ainda não disponível</Text>}</div>}
 function SortField({value,onChange,options,label}:{value:string;onChange:(s:string)=>void;options:{value:string;label:string}[];label:string}){return <Field label={<><ArrowDownWideNarrow size={13}/> Ordenar por</>} className="mb-sort"><SearchSelect size="sm" aria-label={label} options={options} value={options.find(o=>o.value===value)??null} optionValue={o=>o.value} label={o=>o.label} onChange={o=>onChange(o.value)}/></Field>}
 
-
-function useQuery<T>(api:Api,path:string|null,interval=12000,retainKey?:string){
- const [result,setResult]=useState<{api:Api;path:string;retainKey?:string;value:T|null;error:string}|null>(null);
- const refreshRef=useRef<()=>void>(()=>{});
- useEffect(()=>{
-  if(!path)return;
-  let active=true,running=false,queued=false,timer:ReturnType<typeof setTimeout>|undefined;
-  async function refresh(force=false){
-   if(!active||(!force&&document.hidden))return;
-   if(running){queued=queued||force;return;}
-   clearTimeout(timer);running=true;
-   try{const value=await api(path!);if(active)setResult({api,path:path!,retainKey,value,error:''});}
-   catch(e){if(active)setResult(old=>({api,path:path!,retainKey,value:old?.api===api&&(old.path===path||retainKey&&old.retainKey===retainKey)?old.value:null,error:e instanceof Error?e.message:String(e)}));}
-   finally{running=false;if(active){if(queued){queued=false;void refresh(true)}else timer=setTimeout(()=>void refresh(),interval);}}
-  }
-  const onVisible=()=>{if(!document.hidden)void refresh()};
-  refreshRef.current=()=>void refresh(true);void refresh(true);
-  document.addEventListener('visibilitychange',onVisible);
-  return()=>{active=false;clearTimeout(timer);refreshRef.current=()=>{};document.removeEventListener('visibilitychange',onVisible);};
- },[api,path,interval,retainKey]);
- const visible=path&&result?.api===api&&(result.path===path||retainKey&&result.retainKey===retainKey)?result:null;
- return {value:visible?.value??null,error:visible?.error??'',refresh:()=>refreshRef.current()};
-}
 function useDebounced(value:string){const [v,setV]=useState(value);useEffect(()=>{const t=setTimeout(()=>setV(value),150);return()=>clearTimeout(t)},[value]);return v;}
 function AdminView({api,connections,readOnly,connectionLoading=false,liveAvatars=false}:{api:Api;connections:Connection[];readOnly:boolean;connectionLoading?:boolean;liveAvatars?:boolean}){
  const [account,setAccount]=useState(''),[groupId,setGroupId]=useState(''),[filter,setFilter]=useState(''),[proposalFilter,setProposalFilter]=useState('all'),[onlyPending,setOnlyPending]=useState(false),[sort,setSort]=useState('pending'); const [groupLimit,setGroupLimit]=useState(50);const visitedGroups=useRef(new Set<string>());
@@ -83,7 +61,7 @@ function AdminView({api,connections,readOnly,connectionLoading=false,liveAvatars
  const search=useDebounced(filter);const params=new URLSearchParams({connectionId:cid,view:'summary',limit:String(groupLimit),search,sort,filter:onlyPending?'pending':'all'});const data=useQuery<Admin>(api,cid?'/v1/admin/overview?'+params:null,12000,'admin:'+cid);
  const groups=data.value?.groups??[],filtered=groups,totalGroups=data.value?.page?.total??groups.length,summary=data.value?.summary;const selected=groups.find(g=>g.id===groupId);const details=useQuery<{pendingProposals:Proposal[];pastProposals:Proposal[]}>(api,selected?.destinationId?'/v1/admin/destinations/'+encodeURIComponent(selected.destinationId)+'/dashboard':null);
  const pending=summary?.pending??groups.reduce((n,g)=>n+g.pendingProposals.length,0),earned=summary?.earned??groups.reduce((n,g)=>n+g.earnedCents,0),future=summary?.scheduled??groups.reduce((n,g)=>n+g.scheduledCents,0),published=summary?.published??groups.reduce((n,g)=>n+g.pastProposals.filter(p=>['PUBLISHED','SETTLED'].includes(p.status)).length,0);
- async function confirm(){if(!decision||busyRef.current||readOnly)return;busyRef.current=true;setBusy(true);setError('');try{await api('/v1/proposals/'+decision.p.id+'/'+decision.action,'POST');setDecision(null);data.refresh();details.refresh()}catch(e){setError(e instanceof Error?e.message:String(e))}finally{busyRef.current=false;setBusy(false)}}
+ async function confirm(){if(!decision||busyRef.current||readOnly)return;busyRef.current=true;setBusy(true);setError('');try{await dataStore(api).mutate('/v1/proposals/'+decision.p.id+'/'+decision.action,'POST');setDecision(null)}catch(e){setError(e instanceof Error?e.message:String(e))}finally{busyRef.current=false;setBusy(false)}}
  return <section className="mb-section"><div className="mb-between mb-wrap"><div><Heading size="sm">Visão do administrador</Heading><Text tone="muted" as="p">Gerencie grupos, aprove anúncios e acompanhe seus repasses.</Text></div><div className="mb-account"><AccountSelect accounts={accounts} value={cid} onChange={id=>{setAccount(id);setGroupId("");setFilter("");setProposalFilter("all")}}/><IconButton variant="ghost" size="icon-sm" label="Atualizar grupos" onClick={data.refresh}><RefreshCw size={16}/></IconButton></div></div>
  <ErrorNotice message={data.error||data.value?.groupReadError||''}/>
  {connectionLoading?<LoadingRows label="Carregando conta e grupos"/>:!cid?<Card><Empty icon={<Smartphone/>} title="Conecte seu WhatsApp" description="Vincule um número na seção de WhatsApp acima."/></Card>:!data.value&&!data.error?<LoadingRows label="Carregando grupos"/>:<><MetricsRegion><div className="mb-stat-grid"><Metric label="Ganhos liquidados" value={brl(earned)} money={earned} series={data.value?.earningsSeries??[]} chartLabel="Liquidações diárias dos últimos 30 dias" note="Total liquidado · gráfico: últimos 30 dias" icon={<CreditCard/>}/><Metric label="A receber" value={brl(future)} money={future} series={summary?.scheduledSeries??slotSeries(groups.flatMap(g=>g.pastProposals).filter(p=>["BOOKED","DISPATCHING","ASSISTED_PENDING","PUBLISHED"].includes(p.status)))} chartLabel="Repasses aceitos por data de publicação" note="Previsão por data de publicação" icon={<Clock3/>}/><Metric label="Se aprovar" value={brl(data.value?.earnings.pendingCents??0)} money={data.value?.earnings.pendingCents??0} series={summary?.pendingSeries??slotSeries(groups.flatMap(g=>g.pendingProposals))} chartLabel="Repasses condicionais por data de publicação" note={num(pending)+' propostas pendentes'} icon={<Megaphone/>}/><Metric label="Grupos e anúncios" value={num(totalGroups)} note={num(published)+' publicações registradas · sandbox'} icon={<UsersRound/>} detail={<div className="mb-stat-detail"><div><Text tone="muted" variant="caption">Grupos com pendências</Text><Heading size="sm">{num(summary?.groupsWithPending??groups.filter(g=>g.pendingProposals.length>0).length)} / {num(totalGroups)}</Heading></div><div><Text tone="muted" variant="caption">Membros somados</Text><Heading size="sm">{num(summary?.members??groups.reduce((n,g)=>n+g.members,0))}</Heading></div></div>}/></div>
