@@ -9,7 +9,7 @@ import {RequestSecurity} from "./request-security";
 let application:Promise<ReturnType<typeof buildApp>>|undefined;
 const unavailable=(error:string,status=503)=>Response.json({error},{status,headers:{"Cache-Control":"no-store"}});
 export function cloudConfiguration(env:Record<string,string|undefined>){
- return env.MARKBOT_MODE==="cloud-sandbox"&&env.MARKBOT_DB_MANAGED_SCHEMA==="true"&&!!env.DATABASE_URL&&!!env.REDIS_URL&&env.MARKBOT_CONNECTOR_LAB!=="true"&&env.MARKBOT_LOCAL_QR!=="true";
+ return env.MARKBOT_MODE==="cloud-sandbox"&&env.MARKBOT_DB_MANAGED_SCHEMA==="true"&&!!env.DATABASE_URL&&!!env.MARKBOT_DB_CA_PEM&&!!env.REDIS_URL&&env.MARKBOT_CONNECTOR_LAB!=="true"&&env.MARKBOT_LOCAL_QR!=="true";
 }
 async function initialize(){
  if(!cloudConfiguration(process.env))throw Error("CLOUD_CONFIGURATION_REQUIRED");

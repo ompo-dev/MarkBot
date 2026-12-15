@@ -27,7 +27,10 @@ export async function openDb(
   if (url) {
     const max=Number(process.env.MARKBOT_DB_POOL_MAX??10);
     if(!Number.isInteger(max)||max<2||max>64)throw Error("INVALID_DB_POOL_MAX");
-    const pool = new Pool({ connectionString: url,max,connectionTimeoutMillis:15000 });
+    const ca=process.env.MARKBOT_DB_CA_PEM;
+    const connectionString=ca?new URL(url):undefined;
+    if(connectionString)for(const key of ["sslmode","sslrootcert","sslcert","sslkey","ssl"])connectionString.searchParams.delete(key);
+    const pool = new Pool({ connectionString: connectionString?.href??url,max,connectionTimeoutMillis:15000,...(ca?{ssl:{ca,rejectUnauthorized:true}}:{}) });
     pool.on("error",e=>console.error("database pool idle error",e.name));
     const query: Query["query"] = async (sql, params = []) =>{count(sql);return pool.query(sql, params);};
     const transaction = async <T>(fn: (q: Query) => Promise<T>, scope?: string | string[]) => {

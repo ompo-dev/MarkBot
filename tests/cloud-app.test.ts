@@ -1,9 +1,9 @@
 import {test,expect} from "bun:test";
 import {cloudConfiguration,cloudHandle} from "../services/cloud-app";
 test("cloud adapter refuses incomplete and unsafe configuration",()=>{
- const safe={MARKBOT_MODE:"cloud-sandbox",MARKBOT_DB_MANAGED_SCHEMA:"true",DATABASE_URL:"postgresql://fixture.invalid/db",REDIS_URL:"rediss://fixture.invalid"};
+ const safe={MARKBOT_MODE:"cloud-sandbox",MARKBOT_DB_MANAGED_SCHEMA:"true",DATABASE_URL:"postgresql://fixture.invalid/db",MARKBOT_DB_CA_PEM:"fixture-ca",REDIS_URL:"rediss://fixture.invalid"};
  expect(cloudConfiguration(safe)).toBe(true);
- for(const key of ["DATABASE_URL","REDIS_URL","MARKBOT_DB_MANAGED_SCHEMA","MARKBOT_MODE"])expect(cloudConfiguration({...safe,[key]:undefined})).toBe(false);
+ for(const key of ["DATABASE_URL","MARKBOT_DB_CA_PEM","REDIS_URL","MARKBOT_DB_MANAGED_SCHEMA","MARKBOT_MODE"])expect(cloudConfiguration({...safe,[key]:undefined})).toBe(false);
  expect(cloudConfiguration({...safe,MARKBOT_CONNECTOR_LAB:"true"})).toBe(false);
  expect(cloudConfiguration({...safe,MARKBOT_LOCAL_QR:"true"})).toBe(false);
 });
