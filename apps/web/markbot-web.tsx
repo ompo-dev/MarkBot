@@ -6,6 +6,7 @@ import {SettingsPageFrame,SettingsDialogShell,WhatsAppIntegrationPanel} from "./
 import {Button,Text,Alert,AlertContent,AlertTitle,AlertDescription,Spinner,Skeleton} from "./johnbot-ui-exports";
 import {MarketplaceDashboard} from './marketplace-dashboard';
 import {dataStore,useConnection,useConnectionError} from './data-store';
+import {connectionInterval,createConnectionMonitor,qrNeedsDownload} from './connection-monitor';
 
 const wa="/v1/connector/whatsapp";
 type Api=(path:string,method?:string,body?:unknown)=>Promise<any>;
@@ -20,26 +21,41 @@ function WhatsApp({api,readOnly=false}:{api:Api;readOnly?:boolean}){
  const [pendingId,setPendingId]=useState<string|null>(null),[error,setError]=useState(""),[busy,setBusy]=useState(false);
  const s=snapshot??{enabled:false,connections:[]};
  const loading=snapshot===null&&!readError;
- const [qr,setQr]=useState<string|null>(null),qrRef=useRef<string|null>(null),running=useRef(false),mounted=useRef(true),action=useRef(false),generation=useRef(0),pendingRef=useRef<string|null>(null);
+ const [qr,setQr]=useState<string|null>(null),qrRef=useRef<string|null>(null),qrVersion=useRef<string|null>(null),mounted=useRef(true),action=useRef(false),generation=useRef(0),pendingRef=useRef<string|null>(null),failures=useRef(0),monitor=useRef<ReturnType<typeof createConnectionMonitor>|null>(null);
  const selectPending=(id:string|null)=>{pendingRef.current=id;setPendingId(id)};
- const refresh=useCallback(async()=>{
-  if(running.current)return;running.current=true;const version=generation.current;
+ const loadConnection=useCallback(async()=>{
+  const version=generation.current;
   const current=()=>mounted.current&&version===generation.current;
-  try{const v=await api(wa);if(!current())return;if(v.reason==="PERSISTENT_CONNECTOR_REQUIRED"){setReadError("Conector temporariamente indisponível. Tentando novamente…");return;}setState(v);setReadError("");
+  try{const v=await api(wa);if(!current())return 1800;if(v.reason==="PERSISTENT_CONNECTOR_REQUIRED")throw Error("Conector temporariamente indisponível. Tentando novamente…");setState(v);setReadError("");failures.current=0;
    const list:any[]=Array.isArray(v.connections)?v.connections:[v];
    const target=pendingRef.current;
    const active=target?list.find(c=>c.id===target):list.find(c=>c.status==="WAITING"||(c.status==="RECONNECTING"&&c.pairing));
-   if(active?.status==="WAITING"&&active.qrAvailable){const r=await fetch(wa+"/qr?connectionId="+encodeURIComponent(active.id),{cache:"no-store",signal:AbortSignal.timeout(10000)});if(r.ok){const blob=await r.blob();if(current()){const next=URL.createObjectURL(blob);if(qrRef.current)URL.revokeObjectURL(qrRef.current);qrRef.current=next;setQr(next);}}}
-   else if(qrRef.current){URL.revokeObjectURL(qrRef.current);qrRef.current=null;setQr(null);}
+   if(active?.status==="WAITING"&&active.qrAvailable){
+    if(qrNeedsDownload(qrVersion.current,active)){
+     if(qrRef.current){URL.revokeObjectURL(qrRef.current);qrRef.current=null;qrVersion.current=null;setQr(null);}
+     const r=await fetch(wa+"/qr?connectionId="+encodeURIComponent(active.id),{cache:"no-store",signal:AbortSignal.timeout(10000)});
+     if(r.ok){const blob=await r.blob();if(current()){const next=URL.createObjectURL(blob);qrRef.current=next;qrVersion.current=active.qrRevision?active.id+":"+active.qrRevision:null;setQr(next);}}
+    }
+   }else if(qrRef.current){URL.revokeObjectURL(qrRef.current);qrRef.current=null;qrVersion.current=null;setQr(null);}
    // The pairing confirmation includes consent to use the private self-chat.
    const consentId=sessionStorage.getItem("markbot-pair-consent");
    if(!readOnly&&current()&&!action.current&&consentId&&list.some(c=>c.id===consentId&&c.status==="CONNECTED")){
     try{await store.mutate(wa+"/self/consent","POST",{enabled:true,connectionId:consentId});if(sessionStorage.getItem("markbot-pair-consent")===consentId)sessionStorage.removeItem("markbot-pair-consent");if(current())setError("");}catch(e){if(current())setError(failure(e));}
    }
-  }catch(e){if(current())setReadError(failure(e));}finally{running.current=false;}
+   return connectionInterval(v,0,!!sessionStorage.getItem("markbot-pair-consent")&&list.some(c=>c.id===consentId&&c.status==="CONNECTED"));
+  }catch(e){if(current()){setReadError(failure(e));failures.current++;}return connectionInterval(null,Math.max(1,failures.current));}
  },[api,readOnly]);
- useEffect(()=>{mounted.current=true;const poll=()=>{if(!document.hidden&&!action.current)void refresh()};poll();const timer=setInterval(poll,1800);document.addEventListener("visibilitychange",poll);return()=>{mounted.current=false;generation.current++;clearInterval(timer);document.removeEventListener("visibilitychange",poll);if(qrRef.current){URL.revokeObjectURL(qrRef.current);qrRef.current=null;}};},[refresh]);
- async function run(fn:()=>Promise<unknown>){if(action.current||readOnly)return;action.current=true;generation.current++;setBusy(true);setError("");try{await fn();}catch(e){if(mounted.current)setError(failure(e));}finally{action.current=false;if(mounted.current){setBusy(false);void refresh();}}}
+ const refresh=()=>monitor.current?.wake(true);
+ useEffect(()=>{
+  mounted.current=true;
+  const controller=createConnectionMonitor(loadConnection,()=>!document.hidden&&navigator.onLine&&!action.current);
+  monitor.current=controller;
+  const wake=()=>{if(document.hidden||!navigator.onLine)controller.pause();else void controller.wake();};
+  wake();
+  document.addEventListener("visibilitychange",wake);window.addEventListener("focus",wake);window.addEventListener("online",wake);window.addEventListener("offline",wake);
+  return()=>{mounted.current=false;generation.current++;controller.stop();monitor.current=null;document.removeEventListener("visibilitychange",wake);window.removeEventListener("focus",wake);window.removeEventListener("online",wake);window.removeEventListener("offline",wake);if(qrRef.current){URL.revokeObjectURL(qrRef.current);qrRef.current=null;qrVersion.current=null;}};
+ },[loadConnection]);
+ async function run(fn:()=>Promise<unknown>){if(action.current||readOnly)return;action.current=true;monitor.current?.pause();generation.current++;setBusy(true);setError("");try{await fn();}catch(e){if(mounted.current)setError(failure(e));}finally{action.current=false;if(mounted.current){setBusy(false);void refresh();}}}
  const list:any[]=Array.isArray(s.connections)?s.connections:[s];
  const linkedList=list.filter(c=>c.status==="CONNECTED"||(!c.pairing&&c.status!=="WAITING"&&c.status!=="FAILED"&&(c.saved||["PAUSED","RECONNECTING"].includes(c.status))));
  const connections=linkedList.map(c=>({workspaceId:c.id??"local",workspaceName:[c.accountName||"WhatsApp",c.maskedNumber?"("+c.maskedNumber+")":""].filter(Boolean).join(" "),state:c.status==="CONNECTED"?"connected":c.status==="PAUSED"?"paused":c.status==="RECONNECTING"?"reconnecting":"error"}));

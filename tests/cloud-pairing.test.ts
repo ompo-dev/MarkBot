@@ -49,11 +49,17 @@ test("cloud pairing grants no private access before QR approval and restores an 
   const row=await one(db,"SELECT id,name,role,active FROM users WHERE token_hash=$1",[hash(token)]);expect(row.active).toBe(false);
   const actor={id:row.id,name:row.name,role:"ADMIN"} as Actor;
   events.emit("connection.update",{qr:"test-qr"});
+  const revision=connector.status(actor).qrRevision;
+  expect(revision).toMatch(/^[a-f0-9-]{36}$/);
+  expect(connector.status(actor).qrRevision).toBe(revision);
+  events.emit("connection.update",{qr:"rotated-qr"});
+  expect(connector.status(actor).qrRevision).not.toBe(revision);
   expect((await gateway.handle(request(root+"/qr?connectionId="+linked.id,"GET",browser))).headers.get("content-type")).toBe("image/png");
   expect((await gateway.handle(request(root+"/qr?connectionId="+linked.id))).status).toBe(401);
   events.emit("connection.update",{connection:"open"});
   const until=Date.now()+3000;while(connector.status(actor).status!=="CONNECTED"&&Date.now()<until)await Bun.sleep(20);
   expect(connector.status(actor).status).toBe("CONNECTED");
+  expect(connector.status(actor).qrRevision).toBeNull();
   expect((await gateway.handle(request(root,"GET",browser))).status).toBe(200);
   expect((await gateway.handle(request("/v1/me","GET",browser))).status).toBe(200);
   expect((await market.actor(token)).id).toBe(actor.id);

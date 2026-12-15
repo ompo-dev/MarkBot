@@ -47,6 +47,13 @@ try{
  assert.ok(await page.locator(".mb-group-avatar img").first().evaluate((img:HTMLImageElement)=>img.complete&&img.naturalWidth>0));
  assert.equal(await page.getByText("Não conectado",{exact:true}).count(),0);
  assert.equal(await page.locator("#cloud-token").count(),0);
+ const statusRequests=()=>requests.filter(r=>r==="GET /v1/connector/whatsapp").length;
+ const before=statusRequests();
+ await page.waitForTimeout(4500);
+ assert.equal(statusRequests(),before,"Stable connection should not use fast polling");
+ const wake=page.waitForRequest(r=>new URL(r.url()).pathname==="/v1/connector/whatsapp");
+ await page.evaluate(()=>window.dispatchEvent(new Event("online")));
+ await wake;
  await page.getByRole("tab",{name:"Anunciante",exact:true}).click();
  await page.waitForRequest(r=>new URL(r.url()).pathname==="/v1/advertiser/overview");
  await page.getByText("Sessão WhatsApp ainda não autenticada.",{exact:true}).first().waitFor();

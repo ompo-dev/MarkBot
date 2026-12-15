@@ -59,4 +59,19 @@ consistency. Direct SQL writes outside the daemon and failed invalidation are
 covered by the hard TTL, not immediate invalidation. Live WhatsApp metadata
 retains the connector's own refresh policy. No new services or environment
 variables are required.
+
+### WhatsApp connection status
+
+The browser fetches an authoritative status snapshot when opening the workspace,
+after a connection command, when returning to the tab or recovering network
+connectivity. Only one status request runs at once; an action queues a trailing
+refresh if needed. Stable, idle and paused sessions use a 60-second heartbeat,
+reconnecting sessions use 5 seconds, and active pairing/consent uses 1.8 seconds.
+Failures back off from 2 to 60 seconds. Hidden and offline tabs stop scheduling
+requests. QR images are fetched only when the server's opaque QR revision changes
+(older servers without a revision retain the safe existing download behavior).
+This is adaptive polling, not a push transport: unexpected disconnects while
+the tab remains open can take up to the heartbeat interval plus network latency
+to appear. SSE/WebSocket push may be evaluated separately against function
+duration, connection fanout and cost; neither is required for this optimization.
 Keep production/preview isolated when the persistent API is deployed.

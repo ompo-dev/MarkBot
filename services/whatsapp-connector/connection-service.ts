@@ -32,6 +32,7 @@ const defaultFactory:Factory=async auth=>{
 export class ConnectionService {
  private sessions=new Map<string,Map<string,Session>>();
  private groupRequests=new WeakMap<Session,Promise<void>>();
+ private qrRevisions=new WeakMap<Session,{qr:string;revision:string}>();
  private groupAvatars=new WeakMap<Session,Map<string,{until:number;promise:Promise<AvatarImage|null>}>>();
  private groupFailures=new WeakMap<Session,{socket:WASocket;until:number;error:unknown}>();
  private outgoing=new Set<string>();
@@ -122,7 +123,8 @@ export class ConnectionService {
  constructor(private store=new SessionStore(),private factory:Factory=defaultFactory,private enabled=()=>process.env.MARKBOT_CONNECTOR_LAB==="true",private destinations=new DestinationStore(),private reconnectDelayMs=(attempt:number)=>Math.round(Math.min(300000,1000*2**Math.min(attempt,9))*(0.8+Math.random()*0.4)),private reconnectOpenTimeoutMs=30000,private avatarFetch=fetchGroupAvatar){}
  private admin(a:Actor){requireThat(a.role==="ADMIN","FORBIDDEN",403)}
  private current(s:Session){return this.sessions.get(s.owner)?.get(s.id)===s}
- private view(s?:Session){return s?{id:s.id,status:s.status,qrAvailable:!!s.qr,code:s.code,error:s.error,expiresAt:s.expiresAt as number|null,selected:[...s.selected.entries()].map(([key,g])=>({key,name:g.name,members:g.members,kind:g.kind})),mode:"LAB_ONLY" as const}:{id:null,status:"IDLE" as Status,qrAvailable:false,code:null,error:null,expiresAt:null as number|null,selected:[],mode:"LAB_ONLY" as const}}
+ private qrRevision(s:Session){if(!s.qr){this.qrRevisions.delete(s);return null;}let current=this.qrRevisions.get(s);if(!current||current.qr!==s.qr){current={qr:s.qr,revision:id()};this.qrRevisions.set(s,current);}return current.revision;}
+ private view(s?:Session){return s?{id:s.id,status:s.status,qrAvailable:!!s.qr,qrRevision:this.qrRevision(s),code:s.code,error:s.error,expiresAt:s.expiresAt as number|null,selected:[...s.selected.entries()].map(([key,g])=>({key,name:g.name,members:g.members,kind:g.kind})),mode:"LAB_ONLY" as const}:{id:null,status:"IDLE" as Status,qrAvailable:false,qrRevision:null,code:null,error:null,expiresAt:null as number|null,selected:[],mode:"LAB_ONLY" as const}}
  private statusOf(s?:Session,saved=false){const jid=this.selfJid(s),number=jid?.endsWith("@s.whatsapp.net")?jid.split("@")[0]:null;return {...this.view(s),enabled:this.enabled(),accountName:s?.socket?.user?.name??null,maskedNumber:number?"+"+"•".repeat(Math.max(0,number.length-4))+number.slice(-4):null,saved,pairing:!!s?.pairingRestart,reconnectAttempts:s?.attempts??0,lastDisconnectCode:s?.lastDisconnectCode??null,lastDisconnectAt:s?.lastDisconnectAt??null}}
  status(a:Actor,connectionId?:string){this.admin(a);const s=this.pick(a.id,connectionId);return this.statusOf(s)}
  async list(a:Actor){
@@ -131,7 +133,7 @@ export class ConnectionService {
   const out:ReturnType<ConnectionService["statusOf"]>[]=[];
   const activeStoreKeys=new Set<string>();
   if(map)for(const s of map.values()){if(s.storeKey)activeStoreKeys.add(s.storeKey);out.push(this.statusOf(s,savedIds.has(s.storeKey??s.id)));}
-  for(const cid of savedIds){if(!map?.has(cid)&&!activeStoreKeys.has(cid))out.push({id:cid,status:"PAUSED",qrAvailable:false,code:null,error:null,expiresAt:null,selected:[],mode:"LAB_ONLY",enabled:this.enabled(),accountName:null,maskedNumber:null,saved:true,pairing:false,reconnectAttempts:0,lastDisconnectCode:null,lastDisconnectAt:null});}
+  for(const cid of savedIds){if(!map?.has(cid)&&!activeStoreKeys.has(cid))out.push({id:cid,status:"PAUSED",qrAvailable:false,qrRevision:null,code:null,error:null,expiresAt:null,selected:[],mode:"LAB_ONLY",enabled:this.enabled(),accountName:null,maskedNumber:null,saved:true,pairing:false,reconnectAttempts:0,lastDisconnectCode:null,lastDisconnectAt:null});}
   return out;
  }
  async hasSaved(a:Actor,connectionId?:string){this.admin(a);if(connectionId)return !!await this.store.load(a.id,connectionId);return (await this.store.list(a.id)).length>0}
