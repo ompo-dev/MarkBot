@@ -28,6 +28,9 @@ export async function cloudHandle(request:Request){
  // Serverless instances never start live sockets, local onboarding,
  // real payment webhooks, or ephemeral filesystem media storage.
  if(path.startsWith("/v1/local/")||path.startsWith("/webhooks/")||path.startsWith("/r/"))return unavailable("CLOUD_FEATURE_DISABLED",403);
+ // Anonymous visitors can discover pairing availability without learning any
+ // account state. A serverless deployment cannot create a persistent socket.
+ if(path==="/v1/connector/whatsapp"&&request.method==="GET"&&!request.headers.has("authorization"))return Response.json({status:"IDLE",enabled:false,connections:[],qrAvailable:false,code:null,saved:false,reason:"PERSISTENT_CONNECTOR_REQUIRED"},{headers:{"Cache-Control":"no-store"}});
  if(path.startsWith("/v1/connector/whatsapp")&&request.method!=="GET")return unavailable("PERSISTENT_CONNECTOR_REQUIRED");
  if(path.startsWith("/v1/media")||path.includes("/creative-media/")||path.includes("/pix-settings"))return unavailable("PERSISTENT_STORAGE_REQUIRED");
  if(path!=="/health"&&!path.startsWith("/v1/"))return unavailable("NOT_FOUND",404);

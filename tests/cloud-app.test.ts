@@ -12,3 +12,9 @@ test("cloud adapter rejects local and persistent operations without touching inf
   expect((await cloudHandle(new Request("https://markbot.example.invalid"+path,{method}))).status).toBe(status);
  }
 });
+test("anonymous WhatsApp availability does not require a session or reveal private accounts",async()=>{
+ const response=await cloudHandle(new Request("https://markbot.example.invalid/v1/connector/whatsapp"));
+ expect(response.status).toBe(200);
+ expect(response.headers.get("Cache-Control")).toBe("no-store");
+ expect(await response.json()).toEqual({status:"IDLE",enabled:false,connections:[],qrAvailable:false,code:null,saved:false,reason:"PERSISTENT_CONNECTOR_REQUIRED"});
+});

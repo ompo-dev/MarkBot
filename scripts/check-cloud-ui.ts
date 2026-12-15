@@ -8,9 +8,10 @@ try{
  page.on("pageerror",e=>errors.push(e.message));
  page.on("request",r=>{if(new URL(r.url()).pathname.startsWith("/v1/"))requests.push(r.method()+" "+new URL(r.url()).pathname)});
  // A cloud visitor without a WhatsApp session must never receive private data.
- await page.route("**/v1/**",route=>route.fulfill({status:401,contentType:"application/json",body:JSON.stringify({error:"UNAUTHORIZED"})}));
+ await page.route("**/v1/**",route=>new URL(route.request().url()).pathname==="/v1/connector/whatsapp"?route.continue():route.fulfill({status:401,contentType:"application/json",body:JSON.stringify({error:"UNAUTHORIZED"})}));
  await page.goto("http://127.0.0.1:39002");
  await page.locator("#workspace").waitFor({state:"visible"});
+ await page.getByText("O servidor ainda não possui um conector WhatsApp persistente. O QR Code ficará disponível quando o conector estiver ativo.",{exact:true}).waitFor();
  const toggle=page.getByRole("checkbox",{name:"Dados mock"});
  await page.getByText("Dados reais",{exact:true}).waitFor();
  assert.equal(await toggle.isChecked(),false);
