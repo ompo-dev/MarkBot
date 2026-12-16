@@ -279,4 +279,6 @@ body{background:var(--johnbot-bg-canvas);color:var(--johnbot-text-primary);font:
 @media(max-width:480px){.mb-contact{flex-wrap:wrap}.mb-contact-link{margin-left:46px}}
 
 .mb-brand-lockup{display:block;width:110px;height:32px;object-fit:contain;object-position:left center}
+.mb-public-intro{grid-column:1/-1;max-width:100%;padding:12px 0;border-top:1px solid var(--johnbot-border);font-size:12px;line-height:1.6;color:var(--johnbot-text-secondary)}
+.mb-public-intro p{margin:0 0 5px}.mb-public-intro nav{display:flex;flex-wrap:wrap;gap:6px 16px}.mb-public-intro a{color:inherit;text-underline-offset:3px}.mb-public-intro a:hover,.mb-public-intro a:focus-visible{color:var(--johnbot-text-primary)}#markbot-root>.mb-public-intro{padding:20px}
 
