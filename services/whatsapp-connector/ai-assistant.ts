@@ -16,7 +16,7 @@ const reactionChoices:Record<string,number>={...Object.fromEntries(digits.flatMa
 export const invocation=(text:string)=>/^(?:[@!/]?mark[\s.\-_]*bot|(?:oi|olá|ola|ei)[\s,]+mark[\s.\-_]*bot)(?:\b|$)[\s,:;!?-]*(.*)$/is.exec(text.trim())?.[1];
 import {norm,categoryOptions,categoryInput,dateInput,timeInput,geoInput,httpsInput,daysInput,pixInput} from "./flow-input";
 import {SessionStore} from "./session-store";
-import {aiAvailable,defaultFlowProvider,creativeRequest,normalizeInput,suggestText,campaignRequest,campaignTurn,rememberAgentInput,operationTurn,type FlowProvider} from "./flow-ai";
+import {aiAvailable,llmFirst,guideTurn,defaultFlowProvider,creativeRequest,normalizeInput,suggestText,campaignRequest,campaignTurn,rememberAgentInput,operationTurn,type FlowProvider} from "./flow-ai";
 import {nextEnrollment,mergeEnrollment,operationRole,nextCreativeField,nextCampaignField,withoutCtaUrl,type OperationFields} from "./flow-contract";
 import {recoverStep,validPending,pendingTypes,cardSteps,campaignSteps,campaignStatusLabel,draftContext} from "./flow-state";
 const Draft=z.object({title:z.string().min(1).max(120),text:z.string().min(1).max(1800),category:Category.nullable(),geo:Geo.default({}),localTime:z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).nullable(),date:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),window:ScheduleWindow.nullable().optional(),budgetCents:z.number().int().positive().max(100000000).nullable(),desiredAudience:z.number().int().positive().max(1000000).nullable().default(null),link:z.url({protocol:/^https$/}).nullable().optional(),targetGroup:z.string().trim().min(1).max(120).nullable().optional()});
@@ -130,7 +130,9 @@ export class SelfAssistant{
  if(!await this.enabled(a,i))return;
  const claim=await this.m.db.query("INSERT INTO ai_self_events(admin_id,identity_hash,event_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING event_id",[a.id,i,event]);if(!claim.rows.length)return;
  let q=norm(request);
- let aiMode=aiAvailable()&&!!(await one(this.m.db,"SELECT enabled FROM ai_flow_preferences WHERE admin_id=$1 AND identity_hash=$2",[a.id,i]))?.enabled;
+ const preference=await one(this.m.db,"SELECT enabled FROM ai_flow_preferences WHERE admin_id=$1 AND identity_hash=$2",[a.id,i]);
+ const conversational=llmFirst()&&aiAvailable();
+ let aiMode=aiAvailable()&&preference?.enabled===true;
  let role=(s?.flow_role??null) as "ADMIN"|"ADVERTISER"|null,step=s?.flow_step??(role==="ADVERTISER"?"ADV":role==="ADMIN"?"ADMIN":"ROOT"),d=(s?.draft??null) as Draft|null,ctx=(s?.flow_context??{}) as Record<string,any>,active=s?.active_campaign_id??null;
  step=recoverStep(role,step,!!d,ctx,!!active);if(step==="ROOT")role=null;
  // Persist only draft-related metadata with the draft, not administrator selection or menus.
@@ -141,7 +143,8 @@ export class SelfAssistant{
   if(d&&role==="ADVERTISER"&&!["ADV","ADS","CAMPAIGN","DATA","RESUME"].includes(step))(d as Draft&{flowMeta?:Record<string,unknown>}).flowMeta=draftContext(ctx);
   return this.save(a,i,[],out,p,code,d,role,active,step,ctx);
  };
- const show=async(message:string,options:{label:string;id:string}[]=[],back=true,p:any=null,code:string|null=null)=>{const out=await this.buttons(a,i,message,options,back?"PROFILE":undefined);await save(out,p,code)};
+ let conversationalReply="";
+ const show=async(message:string,options:{label:string;id:string}[]=[],back=true,p:any=null,code:string|null=null)=>{const out=await this.buttons(a,i,(conversationalReply?conversationalReply+"\n\n":"")+message,options,back?"PROFILE":undefined);conversationalReply="";await save(out,p,code)};
  const opt=(label:string,id:string)=>({label,id});
  const isOk=/^(?:ok|sim|confirmar|confirmo|esta perfeito|perfeito|ficou perfeito|gostei|aprovar|pode seguir)$/.test(q);
  const creativeOk=isOk||/^(?:(?:esta|ta|ficou|est[aá])\s+)?(?:otim[oa]|perfeit[oa]|excelente|muito bom|muito boa|bom|boa|show|adorei|gostei muito|pode ser|pode usar|pode continuar)[.!]*$/.test(q);
@@ -180,8 +183,13 @@ export class SelfAssistant{
  };
  if(!s?.pending)normalizeAgentCreative();
  const creativeKey=()=>hash(canonicalJson(creative()));
- const enrollmentNext=()=>ctx.agentOperation==="ENROLL_GROUP"?nextEnrollment(ctx):null;
- const rulePatch=(fields:OperationFields)=>{const patch:Record<string,unknown>={};for(const k of ["days","startHour","endHour","weeklyLimit","minPayoutCents"] as const){if(fields[k]!=null)patch[k]=fields[k];}return patch;};
+ const enrollmentNext=()=>{if(conversational&&aiMode){ctx.autoApprove=false;ctx.agentOperation="ENROLL_GROUP";const next=nextEnrollment(ctx);return next==="PIX_KEY"?"ENROLL_CONFIRM":next;}return ctx.agentOperation==="ENROLL_GROUP"?nextEnrollment(ctx):null;};
+ const rulePatch=(fields:OperationFields)=>{const patch:Record<string,unknown>={};for(const k of ["days","startHour","endHour","weeklyLimit","minPayoutCents"] as const){if(fields[k]!=null&&!(conversational&&k==="minPayoutCents"))patch[k]=fields[k];}return patch;};
+ const offers=()=>all(this.m.db,`SELECT p.id,c.title,d.name AS group_name,p.admin_cents,p.slot_at,p.expires_at,r.content
+   FROM proposals p JOIN campaigns c ON c.id=p.campaign_id JOIN destinations d ON d.id=p.destination_id JOIN creatives r ON r.id=p.revision_id
+   WHERE p.admin_id=$1 AND p.status='OFFERED' AND p.notified_at IS NOT NULL AND p.expires_at>$3
+   AND EXISTS(SELECT 1 FROM self_chat_receipts sr JOIN outbox o ON o.id=sr.event_id WHERE sr.admin_id=$1 AND sr.identity_hash=$2 AND sr.direction='OUT' AND sr.state='SENT' AND o.proposal_id=p.id)
+   ORDER BY p.slot_at,p.id LIMIT 100`,[a.id,i,new Date(this.m.now()).toISOString()]);
  const storedCreative=async(cid:string)=>{
   const profile=await this.advertiser(a),p=await this.m.preview(profile,cid);const {label,...content}=p.preview;const cr=Creative.parse(content);
   const kind:AdFormat=cr.presentation??(cr.format==="CAROUSEL"?"CAROUSEL":cr.media[0]?.kind??(cr.link?"CTA":"TEXT"));
@@ -213,11 +221,11 @@ export class SelfAssistant{
   }
   const prefix=notice?notice+"\n\n":"";
   switch(step){
-   case "ROOT":return show(prefix+"Como quer usar o MarkBot?\nDigite sair para encerrar.",[opt("Administrador de grupos","MB_ROLE_ADMIN"),opt("Anunciante","MB_ROLE_ADV"),...(aiAvailable()?[opt(aiMode?"Desativar IA":"Ativar IA",aiMode?"MB_AI_OFF":"MB_AI_ON")]:[])],false);
+   case "ROOT":return conversational&&aiMode?show(prefix+"Oi! Sou o MarkBot. Vou te ajudar a montar sua campanha ou organizar seus grupos. Você pode me contar os detalhes na ordem que quiser, pedir exemplos ou tirar dúvidas. Você quer anunciar ou administrar grupos?",[opt("Administrador","MB_ROLE_ADMIN"),opt("Anunciante","MB_ROLE_ADV")],false):show(prefix+"Como quer usar o MarkBot?\nDigite sair para encerrar.",[opt("Administrador de grupos","MB_ROLE_ADMIN"),opt("Anunciante","MB_ROLE_ADV"),...(aiAvailable()?[opt(aiMode?"Desativar IA":"Ativar IA",aiMode?"MB_AI_OFF":"MB_AI_ON")]:[])],false);
    case "ADV":return show(prefix+"O que deseja fazer?",[opt("Criar anúncio","MB_ADV_NEW"),opt("Meus anúncios","MB_ADV_LIST"),...(d?[opt("Retomar anúncio","MB_ADV_RESUME")]:[])]);
-   case "ADMIN":return show(prefix+"O que deseja fazer?",[opt("Meus grupos","MB_ADMIN_GROUPS"),opt("Recebimentos","MB_ADMIN_BALANCE"),opt("Espaços cadastrados","MB_ADMIN_INV")]);
+   case "ADMIN":return show(prefix+(conversational&&aiMode?"Posso te ajudar a cadastrar grupos, ajustar horários e categorias, revisar anúncios recebidos ou acompanhar seus ganhos. O que você precisa?":"O que deseja fazer?"),[opt("Meus grupos","MB_ADMIN_GROUPS"),opt("Recebimentos","MB_ADMIN_BALANCE"),opt("Espaços cadastrados","MB_ADMIN_INV"),...(conversational&&aiMode?[opt("Propostas","MB_ADMIN_OFFERS")]:[])]);
    case "RESUME":return show(prefix+"Você tem um anúncio em andamento.",[opt("Retomar anúncio","MB_ADV_RESUME"),opt("Novo anúncio","MB_NEW_DRAFT")]);
-   case "FORMATS":return show(prefix+"Qual formato prefere?",[...formats.map(f=>opt(f.label,"MB_FMT_"+f.id)),opt("Ver exemplos","MB_EXAMPLES")]);
+   case "FORMATS":return show(prefix+(conversational&&aiMode?"Me conte o que você quer divulgar. Já tem um texto, imagem, público, data ou orçamento? Pode mandar tudo de uma vez. Se estiver em dúvida, posso mostrar exemplos dos formatos.":"Qual formato prefere?"),[...formats.map(f=>opt(f.label,"MB_FMT_"+f.id)),opt("Ver exemplos","MB_EXAMPLES")]);
    case "AGENT":{const out=await this.reply(a,i,notice||ctx.agentQuestion||"Me conte mais sobre o anúncio que deseja criar.");return save(out);}
    case "TEXT":return show(prefix+"Envie o texto do anúncio."+(aiMode?" Ou peça: IA: crie um texto sobre meu produto.":""));
    case "CARD_COUNT":return show(prefix+"Quantos cartões deseja no carrossel?",[2,3,4,5].map(n=>opt(n+" cartões","MB_COUNT_"+n)));
@@ -284,7 +292,7 @@ export class SelfAssistant{
    case "ENROLL_HOURS":return show(prefix+"Horário permitido para anúncios? Ex.: 8h a 20h.",[opt("Qualquer horário","MB_ALL_HOURS")]);
    case "ENROLL_APPROVAL":return show(prefix+"Como aprovar anúncios?",[opt("Pré-aprovação manual","MB_MANUAL"),opt("Automático","MB_AUTO")]);
    case "PIX_KEY":return show(prefix+"Informe sua chave Pix (CPF/CNPJ, e-mail, telefone +55 ou aleatória). Será armazenada criptografada. Não há transferência real neste sandbox.",await one(this.m.db,"SELECT admin_id FROM admin_pix_settings WHERE admin_id=$1",[a.id])?[opt("Usar chave cadastrada","MB_KEEP_PIX")]:[]);
-   case "ENROLL_CONFIRM":{const code=randomBytes(4).toString("hex");return show(prefix+"Cadastrar/configurar "+ctx.group.name+"?\nRamo: "+ctx.category+"\nLocal: "+(Object.values(ctx.geo??{}).join(", ")||"Sem restrição")+"\nDias: "+ctx.days.map((n:number)=>["Dom","Seg","Ter","Qua","Qui","Sex","Sáb"][n]).join(", ")+"\nHorário: "+ctx.startHour+"h–"+ctx.endHour+"h\nAprovação: "+(ctx.autoApprove?"Automática":"Manual")+"\nPix cadastrado · sandbox",[opt("Confirmar","confirmar "+code)],true,{type:"ENROLL",key:ctx.group.key,category:ctx.category,geo:ctx.geo,days:ctx.days,startHour:ctx.startHour,endHour:ctx.endHour,autoApprove:ctx.autoApprove},code);}
+   case "ENROLL_CONFIRM":{const code=randomBytes(4).toString("hex");return show(prefix+"Cadastrar/configurar "+ctx.group.name+"?\nRamo: "+ctx.category+"\nLocal: "+(Object.values(ctx.geo??{}).join(", ")||"Sem restrição")+"\nDias: "+ctx.days.map((n:number)=>["Dom","Seg","Ter","Qua","Qui","Sex","Sáb"][n]).join(", ")+"\nHorário: "+ctx.startHour+"h–"+ctx.endHour+"h\nAprovação: "+(ctx.autoApprove?"Automática":"Manual")+(conversational?"":"\nPix cadastrado · sandbox"),[opt("Confirmar","confirmar "+code)],true,{type:"ENROLL",key:ctx.group.key,category:ctx.category,geo:ctx.geo,days:ctx.days,startHour:ctx.startHour,endHour:ctx.endHour,autoApprove:conversational?false:ctx.autoApprove},code);}
    case "INVENTORY":{const rows=await this.m.listDestinations(a);ctx.rows=rows;return show(prefix+(rows.length?"Espaços cadastrados":"Nenhum espaço cadastrado."),page(rows,"MB_INV_",r=>r.name+" · "+r.state));}
    case "INV_DETAIL":{const row=ctx.destination,r=await this.m.rule(this.m.db,row.id);ctx.rules=r?.rules;return show(prefix+row.name+" · "+row.state+(r?"\nHorário: "+r.rules.startHour+"h–"+r.rules.endHour+"h\nLimite semanal: "+r.rules.weeklyLimit+"\nRepasse mínimo: "+brl(r.rules.minPayoutCents):""),[opt("Editar regras","MB_RULES"),opt("Pausar","MB_PAUSE")]);}
    case "RULES":return show(prefix+"Qual regra deseja alterar?",[opt("Horários","MB_RULE_HOURS"),opt("Dias da semana","MB_RULE_DAYS"),opt("Limite semanal","MB_RULE_LIMIT"),opt("Repasse mínimo","MB_RULE_MIN")]);
@@ -294,18 +302,73 @@ export class SelfAssistant{
    case "RULE_MIN":return show(prefix+"Repasse mínimo por anúncio em reais (0 para sem mínimo).");
    case "RULE_CONFIRM":{const code=randomBytes(4).toString("hex");return show(prefix+"Confirmar regras?\nDias: "+ctx.rules.days.join(", ")+"\nHorário: "+ctx.rules.startHour+"h–"+ctx.rules.endHour+"h\nLimite semanal: "+ctx.rules.weeklyLimit+"\nRepasse mínimo: "+brl(ctx.rules.minPayoutCents),[opt("Confirmar","confirmar "+code)],true,{type:"RULES",id:ctx.destination.id,rules:Rules.parse(ctx.rules)},code);}
    case "PAUSE_CONFIRM":{const code=randomBytes(4).toString("hex");return show(prefix+"Pausar "+ctx.destination.name+"?",[opt("Confirmar","confirmar "+code)],true,{type:"PAUSE",id:ctx.destination.id},code);}
-   case "OFFERS":step="ADMIN";return render("Os pedidos de aprovação chegam automaticamente nesta conversa.");
+   case "OFFERS":{
+    if(!conversational){step="ADMIN";return render("Os pedidos de aprovação chegam automaticamente nesta conversa.");}
+    const rows=await offers();ctx.rows=rows.map(r=>({id:r.id,title:r.title,group_name:r.group_name,admin_cents:r.admin_cents}));
+    return show(prefix+(rows.length?"Estas são as propostas disponíveis para você. Qual deseja revisar?":"Você não tem propostas pendentes. Avisarei quando receber uma nova."),page(ctx.rows,"MB_OFFER_",r=>r.title+" · "+r.group_name+" · "+brl(r.admin_cents)));
+   }
+   case "OFFER_DETAIL":{
+    const r=(await offers()).find(r=>r.id===ctx.offerId);if(!r){step="OFFERS";return render("A proposta não está mais disponível.");}
+    return show(prefix+r.title+" · "+r.group_name+"\nRepasse previsto: "+brl(r.admin_cents)+" (demonstrativo)\nPublicação: "+new Date(r.slot_at).toLocaleString("pt-BR",{timeZone:"America/Sao_Paulo"})+"\n\n"+String(r.content?.text??"").slice(0,1800)+"\n\nQuer aprovar, recusar ou solicitar alterações?",[opt("Aprovar","MB_OFFER_APPROVE"),opt("Recusar","MB_OFFER_REJECT"),opt("Pedir alterações","MB_OFFER_CHANGE")]);
+   }
+   case "OFFER_CONFIRM":{
+    const r=(await offers()).find(r=>r.id===ctx.offerId);if(!r){step="OFFERS";return render("A proposta não está mais disponível.");}
+    const decision=z.enum(["APPROVE","REJECT","CHANGE"]).parse(ctx.offerDecision),code=randomBytes(4).toString("hex");
+    return show(prefix+"Confirma "+({APPROVE:"aprovar",REJECT:"recusar",CHANGE:"pedir alterações em"}[decision])+" a proposta "+r.title+" para "+r.group_name+"?",[opt("Confirmar","confirmar "+code)],true,{type:"OFFER_DECISION",id:r.id,decision},code);
+   }
    case "BALANCE":{const balance=await this.m.earnings(a),has=!!await one(this.m.db,"SELECT admin_id FROM admin_pix_settings WHERE admin_id=$1",[a.id]);const paid=await one(this.m.db,"SELECT COALESCE(sum(amount_cents),0)::int AS n FROM payouts WHERE admin_id=$1 AND status=\'SANDBOX_PAID\'",[a.id]);return show(prefix+"Recebimentos de teste\nGanhos: "+brl(balance.earnedCents)+"\nDisponível: "+brl(balance.availableCents)+"\nRepasses simulados: "+brl(paid.n)+"\nChave Pix: "+(has?"Cadastrada":"Não cadastrada"),[opt(has?"Alterar chave Pix":"Cadastrar chave Pix","MB_PIX_KEY")]);}
    default:step=role==="ADMIN"?"ADMIN":role==="ADVERTISER"?"ADV":"ROOT";return render();
   }
  };
  try{
-  if(["mb_ai_on","mb_ai_off","ativar ia","desativar ia","modo ia","modo deterministico","status ia"].includes(q)){
+  // A new account sees the provider disclosure before any message is sent
+  // to an external model. Choosing either AI profile is affirmative opt-in.
+  if(conversational&&!preference&&!ctx.llmNotice){
+   ctx.llmNotice=true;
+   return show("Oi! Sou o MarkBot. Posso te ajudar por conversa com IA. Para interpretar seus pedidos, os textos necessários são processados pelo provedor de IA configurado (Gemini ou DeepSeek). Não envie senhas, documentos ou chaves Pix ao assistente. Ao escolher um perfil abaixo, você autoriza esse atendimento. Também pode continuar sem IA.\n\nVocê deseja anunciar ou administrar grupos?",[opt("Anunciante (IA)","MB_ROLE_ADV"),opt("Administrador (IA)","MB_ROLE_ADMIN"),opt("Continuar sem IA","MB_AI_OFF")],false,s?.pending??null,s?.pending_code??null);
+  }
+  if(conversational&&!preference&&ctx.llmNotice&&!["mb_ai_off","desativar ia","modo deterministico","continuar sem ia"].includes(q)){
+   // Only an explicit profile choice or explicit consent enables external processing.
+   if(!["mb_role_adv","mb_role_admin","mb_ai_on","ativar ia","aceito","sou anunciante","anunciante","sou administrador","administrador","admin"].includes(q)){
+    return show("Para começar, escolha Anunciante (IA), Administrador (IA) ou Continuar sem IA.",[opt("Anunciante (IA)","MB_ROLE_ADV"),opt("Administrador (IA)","MB_ROLE_ADMIN"),opt("Continuar sem IA","MB_AI_OFF")],false,s?.pending??null,s?.pending_code??null);
+   }
+   await this.m.db.query("INSERT INTO ai_flow_preferences(admin_id,identity_hash,enabled) VALUES($1,$2,true) ON CONFLICT(admin_id,identity_hash) DO UPDATE SET enabled=true,updated_at=now()",[a.id,i]);
+   aiMode=true;delete ctx.llmNotice;
+  }
+  let guidance:Awaited<ReturnType<typeof guideTurn>>=null;
+  // Critical amounts are parsed locally only when the user explicitly requests
+  // a single-field correction. This invalidates the old confirmation, not pays it.
+  if(conversational&&aiMode&&d&&s?.pending?.type==="CAMPAIGN"&&step==="FINAL"){
+   const correction=/^(?:por favor[, ]+)?(?:altere|mude|troque|ajuste|corrija|aumente|reduza)\s+(?:o\s+|a\s+)?(?:orçamento|orcamento|investimento|verba)\s+(?:para|pra)\s*(R\$\s*)?([\d.,]+)(?:\s+reais)?(?:[, ]+por favor)?[.!]?$/i.exec(request);
+   const cents=correction?parseReais(correction[2]):null;
+   if(cents){d.budgetCents=cents;d.desiredAudience=null;d.pricingMode="BUDGET";delete d.resolvedSlot;return render("Atualizei o orçamento. Confira o novo valor antes de confirmar.");}
+  }
+  const directCommand=/^(?:mb_|__|confirmar\b|markbot\b)|^(?:sair|encerrar|parar|menu|trocar perfil|voltar|cancelar|status|pix|simular pagamento|ativar ia|desativar ia|modo ia|modo deterministico|status ia|continuar manualmente|continuar sem ia|aprovar|recusar|pedir alteracoes|sou anunciante|anunciante|sou administrador|administrador|admin)$/i;
+  if(conversational&&aiMode&&!mapped&&!fromReaction&&!isOk&&!(step==="REVIEW"&&creativeOk)&&!directCommand.test(q)&&!["PIX_KEY","CARD_LINK","CARD_LABEL","CARD_EDIT_LINK","CARD_EDIT_LABEL"].includes(step)&&request.length&&rememberAgentInput(request)&&!/^copiar:/i.test(request)){
+   guidance=await guideTurn(this.provider,request,role,step,d??{},choices.map(c=>c.label));
+   if(!await this.enabled(a,i)||this.c.selfIdentity(a)!==i)return;
+   const answer=guidance?.reply&&!/MB_|confirmar [a-f0-9]{8}|https?:\/\/|R\$\s*\d|\b(?:configurei|aprovei|paguei|publiquei|criei a campanha|pagamento confirmado)\b/i.test(guidance.reply)?guidance.reply:"";
+   const explicitEdit=/\b(?:mude|troque|altere|corrija|ajuste|prefiro|alterar|editar|aumente|reduza)\b/.test(q);
+   const pendingQuestion=!!s?.pending&&!explicitEdit;
+   const accountRead=!!guidance?.intent&&["LIST_ADS","AD_DATA","VIEW_AD","STATUS","GROUPS","BALANCE","OFFERS","INVENTORY"].includes(guidance.intent)&&!/^como\b/.test(q);
+   if(guidance&&((!accountRead&&(guidance.kind==="QUESTION"||guidance.kind==="EXAMPLES"))||pendingQuestion)){
+    if((guidance?.kind==="EXAMPLES"||/\b(?:mostr\w*|ver|envi\w*)\b.*\bexemplos\b/.test(q))&&typeof this.c.previewModels==="function")await this.c.previewModels(a,i,"Exemplos de formatos do MarkBot",()=>this.enabled(a,i));
+    // An informational turn does not alter a draft, confirmation or payment.
+    return show(answer||(pendingQuestion?"Seu pedido continua aguardando confirmação. Nenhuma operação foi executada.":"Posso mostrar as opções e ajudar a escolher. Conte o que você pretende fazer."),choices.filter(c=>!c.id.startsWith("MB_BACK_")),!!choices.find(c=>c.id.startsWith("MB_BACK_")),s?.pending??null,s?.pending_code??null);
+   }
+   if(!guidance)return show("Não consegui acessar a IA agora. Seus dados continuam salvos. Pode repetir a mensagem em instantes ou usar uma opção abaixo.",choices.filter(c=>!c.id.startsWith("MB_BACK_")),!!choices.find(c=>c.id.startsWith("MB_BACK_")),s?.pending??null,s?.pending_code??null);
+   // A model must never describe an operation as completed before the
+   // authoritative read/write. The server's next question is the source of truth.
+   conversationalReply="";
+   if(guidance.role&&step==="ROOT"&&!guidance.intent&&!d){role=guidance.role;step=role==="ADMIN"?"ADMIN":"ADV";return render();}
+  }
+  if(conversational&&aiMode&&d&&role==="ADVERTISER"&&!s?.pending){ctx.agent=true;ctx.agentOperation="CREATE_AD";}
+  if(["mb_ai_on","mb_ai_off","ativar ia","desativar ia","modo ia","modo deterministico","status ia","continuar sem ia"].includes(q)){
    if(q==="status ia")return void await this.reply(a,i,aiMode?"Modo IA ativo.":"Modo determinístico ativo.");
    const enable=["mb_ai_on","ativar ia","modo ia"].includes(q);
    if(enable&&!aiAvailable())return void await this.reply(a,i,"IA indisponível. Modo determinístico ativo.");
    await this.m.db.query("INSERT INTO ai_flow_preferences(admin_id,identity_hash,enabled) VALUES($1,$2,$3) ON CONFLICT(admin_id,identity_hash) DO UPDATE SET enabled=excluded.enabled,updated_at=now()",[a.id,i,enable]);aiMode=enable;
-   const notice=enable?"IA ativada. Pedidos de criação e interpretação poderão ser enviados ao Gemini. Desative com 'MarkBot desativar IA'.":"IA desativada. Modo determinístico ativo.";
+   const notice=enable?"IA ativada. Pedidos de criação e interpretação poderão ser enviados ao provedor configurado. Desative com 'MarkBot desativar IA'.":"IA desativada. Atendimento sem IA.";
    // A switch must never recreate a pending confirmation or reset a draft.
    if(!s||step==="ROOT")return render(notice);
    if(!enable&&step==="AGENT"){delete ctx.agentQuestion;step=nextCreative();return render(notice);}
@@ -327,13 +390,13 @@ export class SelfAssistant{
     normalizeAgentCreative();delete d.previewKey;delete d.approvedCreativeKey;delete ctx.agentQuestion;step=nextCreative();return render();
    }
   }
-  const navSteps=["ROOT","ADV","ADMIN","GROUPS","GROUP","INVENTORY","INV_DETAIL","ADS","CAMPAIGN","BALANCE","DATA","RULES"];
+  const navSteps=["ROOT","ADV","ADMIN","GROUPS","GROUP","INVENTORY","INV_DETAIL","ADS","CAMPAIGN","BALANCE","DATA","RULES","OFFERS"];
   const adminFields=["ENROLL_CATEGORY","ENROLL_GEO","ENROLL_DAYS","ENROLL_HOURS","ENROLL_APPROVAL","RULE_DAYS","RULE_HOURS","RULE_LIMIT","RULE_MIN"];
   const knownNavigation=/^(?:sou |eu sou )?(?:anunciante|admin|administrador(?: de grupos?)?)$|^(?:meus anuncios|minhas campanhas|meus grupos|saldo|propostas|espacos cadastrados|meus dados|status|editar|retomar anuncio|quero anunciar|anunciar|criar anuncio|novo anuncio|nova campanha|menu|voltar|sair|cancelar|parar|encerrar|trocar perfil|revisar|recebimentos|0)$/;
   if(aiMode&&!mapped&&!fromReaction&&!isOk&&!s?.pending&&!/^MB_|^__|^confirmar\b/i.test(request)&&!knownNavigation.test(q)&&!campaignRequest(request)&&!creativeRequest(request)&&(
-   (navSteps.includes(step)&&/\b(?:anuncio|anuncios|campanha|campanhas|grupo|grupos|administrador|anunciante|regras|saldo|recebimentos|propostas|inventario|pausar|cadastrar|configurar)\b/.test(q))||role==="ADMIN"&&adminFields.includes(step)
+   (navSteps.includes(step)&&(!!guidance?.intent||/\b(?:anuncio|anuncios|campanha|campanhas|grupo|grupos|administrador|anunciante|regras|saldo|recebimentos|propostas|inventario|pausar|cadastrar|configurar)\b/.test(q)))||role==="ADMIN"&&adminFields.includes(step)
   )){
-   const fields=await operationTurn(this.provider,request,role,step,{intent:ctx.agentOperation,groupName:ctx.group?.name,category:ctx.category,geo:ctx.geo,days:ctx.days,startHour:ctx.startHour,endHour:ctx.endHour,autoApprove:ctx.autoApprove,rules:ctx.rules});
+   const fields=guidance&&(guidance.intent||guidance.category||guidance.geo||guidance.days||guidance.startHour!=null||guidance.endHour!=null||guidance.weeklyLimit!=null)?guidance:await operationTurn(this.provider,request,role,step,{intent:ctx.agentOperation,groupName:ctx.group?.name,category:ctx.category,geo:ctx.geo,days:ctx.days,startHour:ctx.startHour,endHour:ctx.endHour,autoApprove:ctx.autoApprove,rules:ctx.rules});
    if(!await this.enabled(a,i)||this.c.selfIdentity(a)!==i)return;
    if(fields){
     if(fields.intent&&navSteps.includes(step)){
@@ -350,7 +413,7 @@ export class SelfAssistant{
       if(matches.length!==1){step="GROUPS";return render(fields.groupName?"Escolha o grupo correto.":"Qual grupo deseja "+(intent==="ENROLL_GROUP"?"cadastrar?":"remover?"));}
       ctx.group=matches[0];if(intent==="DESELECT_GROUP"){ctx.action="DESELECT";step="GROUP_CONFIRM";return render();}
       if(!ctx.group.selected){ctx.action="SELECT";step="GROUP_CONFIRM";return render();}
-      step=nextEnrollment(ctx);return render();
+      step=enrollmentNext()??nextEnrollment(ctx);return render();
      }else if(intent==="EDIT_RULES"||intent==="PAUSE_GROUP"){
       const rows=await this.m.listDestinations(a),matches=fields.groupName?rows.filter(r=>norm(r.name)===norm(fields.groupName!)):[];
       ctx={agentOperation:intent,rulePatch:rulePatch(fields),page:0};
@@ -367,14 +430,15 @@ export class SelfAssistant{
       step="CAMPAIGN";if(intent==="EDIT_AD")q="mb_ad_edit";else{ctx.showStored=intent==="VIEW_AD";return render();}
      }
     }else if(role==="ADMIN"&&adminFields.includes(step)){
-     if(step.startsWith("ENROLL_")){const before=JSON.stringify(ctx);mergeEnrollment(ctx,fields);if(before!==JSON.stringify(ctx)){ctx.agentOperation="ENROLL_GROUP";step=nextEnrollment(ctx);return render();}}
+     if(step.startsWith("ENROLL_")){const before=JSON.stringify(ctx);mergeEnrollment(ctx,fields);if(before!==JSON.stringify(ctx)){ctx.agentOperation="ENROLL_GROUP";step=enrollmentNext()??nextEnrollment(ctx);return render();}}
      else {const patch=rulePatch(fields);if(Object.keys(patch).length){const merged=Rules.safeParse({...ctx.rules,...patch});if(merged.success){ctx.rules=merged.data;step="RULE_CONFIRM";return render();}}}
     }else if(fields.role&&step==="ROOT"){role=fields.role;step=role==="ADMIN"?"ADMIN":"ADV";return render();}
    }
   }
   const freeBrief=role==="ADVERTISER"&&!!d&&step==="FORMATS"&&!formatFromRequest(request)&&!["modelos","ver exemplos"].includes(q)&&request.length>=12;
   const literalCardInput=step==="LINK"&&/^copiar:\s*/i.test(request)||d?.adFormat==="CAROUSEL"&&(step==="CARD_COUNT"&&(/^[2-5]$/.test(q)||carouselCountFromRequest(request)!==null)||step==="CARD_TEXT"&&request.length<=160&&!creativeRequest(request)&&!/^MB_|^__/i.test(request)||step==="CARD_LINK"&&!!httpsInput(request)||step==="CARD_LABEL"&&request.length<=20);
-  const agentStart=(campaignRequest(request)||freeBrief)&&!ctx.editSource&&!s?.pending&&(!d||["ROOT","ADV","FORMATS","RESUME"].includes(step));
+  if(conversational&&aiMode&&d&&role==="ADVERTISER"&&s?.pending?.type==="CAMPAIGN"&&guidance?.kind==="FLOW"&&(guidance.intent==="EDIT_AD"||/\b(?:mude|troque|altere|corrija|ajuste|prefiro|alterar)\b/.test(q))){ctx.agent=true;step="AGENT";}
+  const agentStart=(campaignRequest(request)||freeBrief||guidance?.intent==="CREATE_AD")&&!ctx.editSource&&!s?.pending&&(!d||["ROOT","ADV","FORMATS","RESUME"].includes(step));
   if(aiMode&&!literalCardInput&&!mapped&&!fromReaction&&(!isOk||step==="AGENT")&&!(step==="REVIEW"&&creativeOk)&&!/^MB_|^confirmar\b/i.test(request)&&!["sair","encerrar","parar","menu","trocar perfil","voltar","volta","retornar","anterior","cancelar","status","pix","revisar","editar"].includes(q)&&(agentStart||ctx.agent&&role==="ADVERTISER"&&d&&["AGENT","FORMATS","TEXT","LINK","MEDIA","REVIEW","CATEGORY","DATE","TIME","GEO","PRICE","BUDGET","REACH","ACTIONS","CARD_COUNT","CARD_TEXT","CARD_LINK","CARD_LABEL","TARGET"].includes(step))){
    if(agentStart&&(!ctx.agent||!d)){if(d&&(d.text||d.media?.length)){step="RESUME";return render("Você já tem um rascunho. Retome ou inicie outro.");}d=d??fresh();role="ADVERTISER";ctx={agent:true,agentOperation:"CREATE_AD",agentHistory:[]};}
    if(d){
@@ -392,7 +456,7 @@ export class SelfAssistant{
     if(turn){
      if(turn.text){d.text=turn.text;d.title=turn.text.slice(0,120);}
      if(turn.category)d.category=turn.category;
-     if(turn.geo)d.geo={...d.geo,...turn.geo};
+     if(turn.geo){d.geo={...d.geo,...turn.geo};ctx.geoAnswered=true;}if(turn.geoAny){d.geo={};ctx.geoAnswered=true;}
      if(turn.format&&(!ctx.formatLocked||ctx.formatLocked===turn.format)&&(!ctx.needsPurchaseCTA||turn.format==="CTA"||explicitFormat===turn.format)&&(!d.media?.length||["IMAGE","VIDEO","CTA","CAROUSEL"].includes(turn.format))){
       if(d.adFormat&&d.adFormat!==turn.format)changeFormat(turn.format);else d.adFormat=turn.format;
      }
@@ -406,6 +470,7 @@ export class SelfAssistant{
      if(turn.instagramLink)ctx.instagramLink=turn.instagramLink;
      if(d.adFormat!=="CAROUSEL"&&!d.ctaCopyCode&&turn.link&&(!ctx.needsPurchaseCTA||!ctx.instagramLink||turn.link!==ctx.instagramLink||acceptsInstagram||d.link===turn.link||/\b(?:usar|use|utilize|comprar pelo|compras pelo|compra pelo)\b.*\binstagram\b/.test(q)))d.link=turn.link;
      if(ctx.needsInstagram&&ctx.instagramLink&&d.text&&d.link!==ctx.instagramLink&&!d.text.includes(ctx.instagramLink)){const suffix="\nInstagram: "+ctx.instagramLink;d.text=d.text.slice(0,1800-suffix.length)+suffix;d.title=d.text.slice(0,120);}
+     if(turn.ctaCopyCode&&d.adFormat==="CTA"){d.ctaCopyCode=turn.ctaCopyCode;delete d.link;}
      if(turn.ctaLabel)d.ctaLabel=turn.ctaLabel;
      if(turn.targetGroup)d.targetGroup=null;
      if(turn.date){d.date=turn.date.date;d.window={...d.window,endDate:turn.date.endDate};delete d.resolvedSlot;}
@@ -446,15 +511,16 @@ export class SelfAssistant{
   if(q==="mb_role_admin"||/^(?:sou |eu sou )?(?:admin|administrador(?: de grupos?)?)$/.test(q)){if(ctx.editSource)d=null;role="ADMIN";step="ADMIN";ctx={};return render();}
   if(q==="mb_cancel"||q==="cancelar"){if(ctx.editSource){d=null;ctx={};step="CAMPAIGN";return render("Edição cancelada.");}d=null;ctx={};step=role==="ADMIN"?"ADMIN":"ADV";return render("Rascunho cancelado.");}
   if(q.startsWith("mb_back_")||["voltar","volta","retornar","anterior"].includes(q)||q==="0"&&!literalZero){
-   const back:Record<string,string>={ADV:"ROOT",ADMIN:"ROOT",FORMATS:"ADV",RESUME:"ADV",AGENT:"FORMATS",TEXT:"FORMATS",CARD_COUNT:"FORMATS",CARD_TEXT:"CARD_COUNT",CARD_MEDIA:"CARD_TEXT",CARD_LINK:"CARD_MEDIA",CARD_LABEL:"CARD_LINK",CARD_LABEL_INDEX:"EDIT",CARD_EDIT_LABEL:"CARD_LABEL_INDEX",CARD_LINK_INDEX:"EDIT",CARD_EDIT_LINK:"CARD_LINK_INDEX",CARD_EDIT_INDEX:"EDIT",CARD_EDIT_TEXT:"CARD_EDIT_INDEX",MEDIA:"TEXT",REPLACE:"REVIEW",LINK:"MEDIA",ACTIONS:"TEXT",REVIEW:"FORMATS",EDIT:"REVIEW",EDIT_MEDIA:"EDIT",REMOVE:"EDIT_MEDIA",REPLACE_INDEX:"EDIT_MEDIA",CARD_TEXTS:"EDIT",CTA_LABEL:"EDIT",CATEGORY:"REVIEW",DATE:"CATEGORY",TIME:"DATE",PRICE:"GEO",BUDGET:"PRICE",PREF:"PRICE",GEO:"TIME",REACH:"PRICE",TARGET:"PREF",FINAL:"PRICE",FINAL_EDIT:"PRICE",ADS:"ADV",CAMPAIGN:"ADS",DATA:"ADV",GROUPS:"ADMIN",GROUP:"GROUPS",GROUP_CONFIRM:"GROUP",ENROLL_CATEGORY:"GROUP",ENROLL_GEO:"ENROLL_CATEGORY",ENROLL_DAYS:"ENROLL_GEO",ENROLL_HOURS:"ENROLL_DAYS",ENROLL_APPROVAL:"ENROLL_HOURS",PIX_KEY:ctx.group?"ENROLL_APPROVAL":"BALANCE",ENROLL_CONFIRM:"PIX_KEY",INVENTORY:"ADMIN",INV_DETAIL:"INVENTORY",RULES:"INV_DETAIL",RULE_HOURS:"RULES",RULE_DAYS:"RULES",RULE_LIMIT:"RULES",RULE_MIN:"RULES",RULE_CONFIRM:"RULES",PAUSE_CONFIRM:"INV_DETAIL",OFFERS:"ADMIN",BALANCE:"ADMIN"};
+   const back:Record<string,string>={ADV:"ROOT",ADMIN:"ROOT",FORMATS:"ADV",RESUME:"ADV",AGENT:"FORMATS",TEXT:"FORMATS",CARD_COUNT:"FORMATS",CARD_TEXT:"CARD_COUNT",CARD_MEDIA:"CARD_TEXT",CARD_LINK:"CARD_MEDIA",CARD_LABEL:"CARD_LINK",CARD_LABEL_INDEX:"EDIT",CARD_EDIT_LABEL:"CARD_LABEL_INDEX",CARD_LINK_INDEX:"EDIT",CARD_EDIT_LINK:"CARD_LINK_INDEX",CARD_EDIT_INDEX:"EDIT",CARD_EDIT_TEXT:"CARD_EDIT_INDEX",MEDIA:"TEXT",REPLACE:"REVIEW",LINK:"MEDIA",ACTIONS:"TEXT",REVIEW:"FORMATS",EDIT:"REVIEW",EDIT_MEDIA:"EDIT",REMOVE:"EDIT_MEDIA",REPLACE_INDEX:"EDIT_MEDIA",CARD_TEXTS:"EDIT",CTA_LABEL:"EDIT",CATEGORY:"REVIEW",DATE:"CATEGORY",TIME:"DATE",PRICE:"GEO",BUDGET:"PRICE",PREF:"PRICE",GEO:"TIME",REACH:"PRICE",TARGET:"PREF",FINAL:"PRICE",FINAL_EDIT:"PRICE",ADS:"ADV",CAMPAIGN:"ADS",DATA:"ADV",GROUPS:"ADMIN",GROUP:"GROUPS",GROUP_CONFIRM:"GROUP",ENROLL_CATEGORY:"GROUP",ENROLL_GEO:"ENROLL_CATEGORY",ENROLL_DAYS:"ENROLL_GEO",ENROLL_HOURS:"ENROLL_DAYS",ENROLL_APPROVAL:"ENROLL_HOURS",PIX_KEY:ctx.group?"ENROLL_APPROVAL":"BALANCE",ENROLL_CONFIRM:"PIX_KEY",INVENTORY:"ADMIN",INV_DETAIL:"INVENTORY",RULES:"INV_DETAIL",RULE_HOURS:"RULES",RULE_DAYS:"RULES",RULE_LIMIT:"RULES",RULE_MIN:"RULES",RULE_CONFIRM:"RULES",PAUSE_CONFIRM:"INV_DETAIL",OFFERS:"ADMIN",OFFER_DETAIL:"OFFERS",OFFER_CONFIRM:"OFFER_DETAIL",BALANCE:"ADMIN"};
    const oldStep=step;step=back[step]??"ROOT";if(d?.adFormat==="CAROUSEL"&&oldStep==="CARD_TEXT"&&(d.cardCursor??0)>0){d.cardCursor!--;step="CARD_LINK";}if(d?.adFormat==="CAROUSEL"&&oldStep==="LINK"){d.cardCursor=Math.max(0,(d.carouselCount??2)-1);step="CARD_MEDIA";}if(oldStep==="REVIEW"&&d?.adFormat==="CAROUSEL"){d.cardCursor=Math.max(0,(d.carouselCount??2)-1);step=ctx.cardLabelsRequired?"CARD_LABEL":"CARD_LINK";}else if(oldStep==="REVIEW")step=d?.adFormat==="CTA"?"LINK":d?.adFormat==="IMAGE"||d?.adFormat==="VIDEO"?"MEDIA":d?.adFormat==="BUTTONS"||d?.adFormat==="LIST"?"ACTIONS":"TEXT";if(oldStep==="EDIT"&&ctx.editSource){d=null;ctx={};step="CAMPAIGN";}if(step==="ROOT")role=null;if(step==="MEDIA"&&d?.adFormat==="CTA")step="TEXT";if(d)delete d.replaceIndex;return render();
   }
-  if((/^confirmar [a-f0-9]{8}$/.test(q)||isOk)&&["FINAL","GROUP_CONFIRM","RULE_CONFIRM","PAUSE_CONFIRM","ENROLL_CONFIRM"].includes(step)){
+  if((/^confirmar [a-f0-9]{8}$/.test(q)||isOk)&&["FINAL","GROUP_CONFIRM","RULE_CONFIRM","PAUSE_CONFIRM","ENROLL_CONFIRM","OFFER_CONFIRM"].includes(step)){
    if(!validPending(step,role,s?.pending??null,s?.pending_code??null)){return render("A confirmação anterior não está mais disponível. Revise e confirme novamente.");}
    if(!isOk&&q!=="confirmar "+s.pending_code)return void await this.reply(a,i,"Esta confirmação não corresponde ao pedido atual.");
    if(s.pending.type==="CAMPAIGN"&&time(s.pending.campaign.scheduledAt)<=this.m.now()+hours(12)){step="DATE";return render(time(s.pending.campaign.scheduledAt)<=this.m.now()?"A data e o horário da campanha já passaram.":"O horário exige pelo menos 12h de antecedência.");}
    const claimed=await this.m.db.query("UPDATE ai_self_sessions SET pending=NULL,pending_code=NULL WHERE admin_id=$1 AND identity_hash=$2 AND pending_code=$3 RETURNING admin_id",[a.id,i,s.pending_code]);requireThat(claimed.rows.length,"CONFIRMACAO_JA_USADA");requireThat(await this.enabled(a,i)&&this.c.selfIdentity(a)===i,"CONSENT_REVOKED");
-   const p=s.pending;requireThat(role==="ADVERTISER"?p.type==="CAMPAIGN":["SELECT","DESELECT","RULES","PAUSE","ENROLL"].includes(p.type),"ROLE_ACTION_FORBIDDEN");
+   const p=s.pending;requireThat(role==="ADVERTISER"?p.type==="CAMPAIGN":["SELECT","DESELECT","RULES","PAUSE","ENROLL","OFFER_DECISION"].includes(p.type),"ROLE_ACTION_FORBIDDEN");
+   if(p.type==="OFFER_DECISION"){const selected=(await offers()).find(r=>r.id===p.id);requireThat(selected,"OFFER_EXPIRED_OR_UNDELIVERED");const decision=z.enum(["APPROVE","REJECT","CHANGE"]).parse(p.decision);await this.m.decide(a,selected.id,decision);step="OFFERS";delete ctx.offerId;delete ctx.offerDecision;return render(decision==="APPROVE"?"Proposta aprovada.":decision==="REJECT"?"Proposta recusada.":"Solicitação de alterações registrada.");}
    if(p.type==="ENROLL"){
     const g=await this.c.selectedDestination(a,p.key);requireThat(g.members>0&&g.members<=100000&&g.kind!=="COMMUNITY","DESTINATION_UNAVAILABLE");const externalId="wa-sandbox:"+hash(g.id);const existing=await one(this.m.db,"SELECT id,admin_id FROM destinations WHERE external_id=$1",[externalId]);const preferences={categories:[p.category],days:p.days,startHour:p.startHour,endHour:p.endHour,autoApprove:p.autoApprove===true,extraReview:p.autoApprove!==true};let did:string;if(existing){did=existing.id;requireThat(existing.admin_id===a.id,"DUPLICATE_DESTINATION");await this.m.configureGroup(a,existing.id,p.category,p.geo,preferences);}else{const c=await this.m.createConnection(a);const created=await this.m.createDestination(a,{name:g.name.slice(0,120),kind:g.kind,externalId,category:p.category,geo:p.geo,members:g.members,mode:"SIMULATED",connectionId:c.id,rules:Rules.parse({weeklyLimit:7,minPayoutCents:0,...preferences})});did=created.id;}await this.m.activateConnectorGroup(a,did,externalId);step="GROUPS";return render(existing?"Grupo configurado.":"Grupo cadastrado e ativo no sandbox.");
    }
@@ -485,15 +551,17 @@ export class SelfAssistant{
   if(role==="ADMIN"){
    if(["mb_admin_groups","meus grupos"].includes(q)){step="GROUPS";ctx={page:0};return render();}
    if(["mb_admin_inv","espacos cadastrados"].includes(q)){step="INVENTORY";ctx={page:0};return render();}
-   if(["mb_admin_offers","propostas"].includes(q)){step="ADMIN";return render("Os pedidos de aprovação chegam automaticamente nesta conversa.");}
+   if(["mb_admin_offers","propostas"].includes(q)){if(conversational){step="OFFERS";ctx={page:0};return render();}step="ADMIN";return render("Os pedidos de aprovação chegam automaticamente nesta conversa.");}
+   if(step==="OFFERS"&&/^mb_offer_\d+$/.test(q)){const selected=ctx.rows?.[Number(q.slice(9))];requireThat(selected,"INVALID_OFFER");ctx.offerId=selected.id;step="OFFER_DETAIL";return render();}
+   if(step==="OFFER_DETAIL"&&["mb_offer_approve","mb_offer_reject","mb_offer_change","aprovar","recusar","pedir alteracoes"].includes(q)){ctx.offerDecision=({mb_offer_approve:"APPROVE",mb_offer_reject:"REJECT",mb_offer_change:"CHANGE",aprovar:"APPROVE",recusar:"REJECT","pedir alteracoes":"CHANGE"} as Record<string,string>)[q];step="OFFER_CONFIRM";return render();}
    if(["mb_admin_balance","saldo"].includes(q)){step="BALANCE";return render();}
-   if(step==="GROUPS"&&/^mb_group_\d+$/.test(q)){ctx.group=ctx.rows?.[Number(q.slice(9))];requireThat(ctx.group,"INVALID_GROUP");if(ctx.agentOperation==="ENROLL_GROUP"){if(ctx.group.selected)step=nextEnrollment(ctx);else{ctx.action="SELECT";step="GROUP_CONFIRM";}}else if(ctx.agentOperation==="DESELECT_GROUP"){ctx.action="DESELECT";step="GROUP_CONFIRM";}else step="GROUP";return render();}
+   if(step==="GROUPS"&&/^mb_group_\d+$/.test(q)){ctx.group=ctx.rows?.[Number(q.slice(9))];requireThat(ctx.group,"INVALID_GROUP");if(ctx.agentOperation==="ENROLL_GROUP"){if(ctx.group.selected)step=enrollmentNext()??nextEnrollment(ctx);else{ctx.action="SELECT";step="GROUP_CONFIRM";}}else if(ctx.agentOperation==="DESELECT_GROUP"){ctx.action="DESELECT";step="GROUP_CONFIRM";}else step="GROUP";return render();}
    if(step==="GROUP"&&["mb_select","mb_deselect"].includes(q)){ctx.action=q==="mb_select"?"SELECT":"DESELECT";step="GROUP_CONFIRM";return render();}
-   if(step==="GROUP"&&q==="mb_enroll"){step="ENROLL_CATEGORY";return render();}
+   if(step==="GROUP"&&q==="mb_enroll"){step=enrollmentNext()??"ENROLL_CATEGORY";return render();}
    if(step==="ENROLL_CATEGORY"){const cat=categoryInput(request.replace(/^MB_CAT_/i,""));if(!cat)return render("Escolha uma categoria.");ctx.category=cat;step=enrollmentNext()??"ENROLL_GEO";return render();}
    if(step==="ENROLL_GEO"){const g=q==="mb_geo_skip"?{}:geoInput(request);if(!g)return render("Localização inválida.");ctx.geo=g;step=enrollmentNext()??"ENROLL_DAYS";return render();}
    if(step==="ENROLL_DAYS"){const days=q==="mb_all_days"?[0,1,2,3,4,5,6]:daysInput(request);if(!days)return render("Dias inválidos.");ctx.days=days;step=enrollmentNext()??"ENROLL_HOURS";return render();}
-   if(step==="ENROLL_APPROVAL"&&["mb_manual","mb_auto"].includes(q)){ctx.autoApprove=q==="mb_auto";step=enrollmentNext()??"PIX_KEY";return render();}
+   if(step==="ENROLL_APPROVAL"&&["mb_manual","mb_auto"].includes(q)){ctx.autoApprove=conversational?false:q==="mb_auto";step=enrollmentNext()??"PIX_KEY";return render();}
    if(q==="mb_pix_key"&&step==="BALANCE"){ctx={};step="PIX_KEY";return render();}
    if(step==="PIX_KEY"){if(q!=="mb_keep_pix"){const key=pixInput(request);if(!key)return render("Chave Pix inválida.");const sealed=await new SessionStore().sealPix(a.id,key);await this.m.db.query("INSERT INTO admin_pix_settings(admin_id,sealed_key) VALUES($1,$2) ON CONFLICT(admin_id) DO UPDATE SET sealed_key=excluded.sealed_key,updated_at=now()",[a.id,sealed]);}else requireThat(await one(this.m.db,"SELECT admin_id FROM admin_pix_settings WHERE admin_id=$1",[a.id]),"PIX_REQUIRED");step=ctx.group?"ENROLL_CONFIRM":"BALANCE";return render("Chave Pix cadastrada.");}
    if(step==="ENROLL_HOURS"||step==="RULE_HOURS"){if(step==="ENROLL_HOURS"&&q==="mb_all_hours"){Object.assign(ctx,{startHour:0,endHour:24});step=enrollmentNext()??"ENROLL_APPROVAL";return render();}const t=timeInput(request);if(!t?.window.endTime||!t.localTime.endsWith(":00")||!t.window.endTime.endsWith(":00")||t.localTime>=t.window.endTime)return render("Faixa inválida.");const startHour=Number(t.localTime.slice(0,2)),endHour=Number(t.window.endTime.slice(0,2));if(step==="ENROLL_HOURS"){Object.assign(ctx,{startHour,endHour});step=enrollmentNext()??"ENROLL_APPROVAL";}else{ctx.rules={...ctx.rules,startHour,endHour};step="RULE_CONFIRM";}return render();}
