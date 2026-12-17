@@ -63,6 +63,13 @@ export const Geo = z
 export type Geo = z.infer<typeof Geo>;
 export const Mode = z.enum(["SIMULATED", "ASSISTED"]);
 export const AdPresentation=z.enum(["TEXT","IMAGE","VIDEO","BUTTONS","LIST","CTA","CAROUSEL"]);
+export const AdButton=z.discriminatedUnion("type",[
+ z.object({type:z.literal("REPLY"),label:z.string().trim().min(1).max(20)}).strict(),
+ z.object({type:z.literal("URL"),label:z.string().trim().min(1).max(20),url:z.url({protocol:/^https$/}).refine(s=>{const u=new URL(s);return !u.username&&!u.password},"INVALID_LINK")}).strict(),
+ z.object({type:z.literal("COPY"),label:z.string().trim().min(1).max(20),code:z.string().min(1).max(2048).refine(s=>!!s.trim(),"INVALID_COPY_CODE")}).strict()
+]);
+export type AdButton=z.infer<typeof AdButton>;
+export const MixedButtons=z.array(AdButton).min(1).max(3).refine(v=>new Set(v.map(b=>b.label)).size===v.length,"DUPLICATE_BUTTON");
 export const Creative = z
   .object({
     text: z.string().trim().min(1).max(3000),
@@ -84,6 +91,7 @@ export const Creative = z
     cardLabels:z.array(z.string().trim().min(1).max(20)).min(2).max(5).optional(),
     ctaLabel:z.string().trim().min(1).max(20).optional(),
     ctaCopyCode:z.string().min(1).max(2048).refine(s=>s.trim().length>0,"INVALID_COPY_CODE").optional(),
+    mixedButtons:MixedButtons.optional(),
   })
   .strict()
   .refine(x=>new Set(x.media.map(m=>m.ref)).size===x.media.length,"MEDIA_DUPLICADA")
@@ -94,7 +102,8 @@ export const Creative = z
   .refine(x=>x.presentation!=="IMAGE"||x.media.some(m=>m.kind==="IMAGE"),"IMAGE_REQUIRED")
   .refine(x=>x.presentation!=="VIDEO"||x.media.some(m=>m.kind==="VIDEO"),"VIDEO_REQUIRED")
   .refine(x=>!x.ctaCopyCode||x.presentation==="CTA"&&!x.link&&x.format!=="CAROUSEL","INVALID_COPY_ACTION")
-  .refine(x=>x.presentation!=="CTA"||!!x.link||!!x.ctaCopyCode,"CTA_DESTINATION_REQUIRED")
+  .refine(x=>!x.mixedButtons||x.presentation==="CTA"&&x.format!=="CAROUSEL"&&!x.link&&!x.ctaCopyCode&&!x.actions&&!x.ctaLabel,"INVALID_MIXED_BUTTONS")
+  .refine(x=>x.presentation!=="CTA"||!!x.link||!!x.ctaCopyCode||!!x.mixedButtons,"CTA_DESTINATION_REQUIRED")
   .refine(x=>x.presentation!=="CAROUSEL"||x.format==="CAROUSEL","CAROUSEL_FORMAT_REQUIRED")
   .refine(x=>x.format!=="CAROUSEL"||x.media.length>=2&&x.media.length<=5&&x.media.every(m=>m.kind===x.media[0].kind)&&(!!x.link||!!x.cardLinks),"CAROUSEL_REQUIRES_MEDIA_AND_LINK");
 export type Creative = z.infer<typeof Creative>;

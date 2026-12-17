@@ -28,7 +28,7 @@ export function withoutCtaUrl(text:string,link:string):string{
  return lines.join("\n").replace(/\n{3,}/g,"\n\n").trim();
 }
 type CreativeFields={
- adFormat?:AdFormat|null;text?:string;link?:string|null;ctaCopyCode?:string;media?:{kind:string}[];actions?:string[];
+ adFormat?:AdFormat|null;text?:string;link?:string|null;ctaCopyCode?:string;media?:{kind:string}[];actions?:string[];buttonPlan?:{type:string;label:string;url?:string|null;code?:string|null}[];
  carouselCount?:number;cardTexts?:string[];cardLinks?:string[];cardLabels?:string[]
 };
 export function nextCreativeField(d:CreativeFields|null,expectedMedia?:string,requireCardLabels=false):{step:string;card?:number}{
@@ -49,7 +49,8 @@ export function nextCreativeField(d:CreativeFields|null,expectedMedia?:string,re
  if(!d.text)return {step:"TEXT"};
  const kind=d.adFormat==="IMAGE"||d.adFormat==="VIDEO"?d.adFormat:d.adFormat==="CTA"?expectedMedia:undefined;
  if(kind&&(media.length!==1||media[0]?.kind!==kind))return {step:"MEDIA"};
- if(d.adFormat==="CTA"&&!d.link&&!d.ctaCopyCode)return {step:"LINK"};
+ if(d.adFormat==="CTA"&&d.buttonPlan?.length){if(d.buttonPlan.some(b=>b.type==="URL"&&!b.url||b.type==="COPY"&&!b.code))return {step:"LINK"};}
+ else if(d.adFormat==="CTA"&&!d.link&&!d.ctaCopyCode)return {step:"LINK"};
  if((d.adFormat==="BUTTONS"||d.adFormat==="LIST")&&!d.actions?.length)return {step:"ACTIONS"};
  return {step:"REVIEW"};
 }

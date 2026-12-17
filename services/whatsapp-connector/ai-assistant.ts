@@ -1,7 +1,7 @@
 import {randomBytes} from "node:crypto";
 import {z} from "zod";
 import {all,one} from "../../packages/db";
-import {CampaignInput,Creative,Rules,Category,Geo,id,hash,canonicalJson,requireThat,DomainError,hours,time,geoSearchKey} from "../../packages/domain";
+import {CampaignInput,Creative,MixedButtons,Rules,Category,Geo,id,hash,canonicalJson,requireThat,DomainError,hours,time,geoSearchKey} from "../../packages/domain";
 import {brl,quote,quoteV2,pricingFactors} from "../../packages/pricing";
 import type {Actor,Market} from "../../packages/campaigns/market";
 import type {ConnectionService} from "./connection-service";
@@ -16,11 +16,11 @@ const reactionChoices:Record<string,number>={...Object.fromEntries(digits.flatMa
 export const invocation=(text:string)=>/^(?:[@!/]?mark[\s.\-_]*bot|(?:oi|olá|ola|ei)[\s,]+mark[\s.\-_]*bot)(?:\b|$)[\s,:;!?-]*(.*)$/is.exec(text.trim())?.[1];
 import {norm,categoryOptions,categoryInput,dateInput,timeInput,geoInput,httpsInput,daysInput,pixInput} from "./flow-input";
 import {SessionStore} from "./session-store";
-import {aiAvailable,llmFirst,guideTurn,defaultFlowProvider,creativeRequest,normalizeInput,suggestText,campaignRequest,campaignTurn,rememberAgentInput,operationTurn,type FlowProvider} from "./flow-ai";
+import {aiAvailable,llmFirst,guideTurn,defaultFlowProvider,creativeRequest,normalizeInput,suggestText,campaignRequest,startCampaignRequest,campaignTurn,rememberAgentInput,operationTurn,type FlowProvider} from "./flow-ai";
 import {nextEnrollment,mergeEnrollment,operationRole,nextCreativeField,nextCampaignField,withoutCtaUrl,type OperationFields} from "./flow-contract";
 import {recoverStep,validPending,pendingTypes,cardSteps,campaignSteps,campaignStatusLabel,draftContext} from "./flow-state";
 const Draft=z.object({title:z.string().min(1).max(120),text:z.string().min(1).max(1800),category:Category.nullable(),geo:Geo.default({}),localTime:z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).nullable(),date:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),window:ScheduleWindow.nullable().optional(),budgetCents:z.number().int().positive().max(100000000).nullable(),desiredAudience:z.number().int().positive().max(1000000).nullable().default(null),link:z.url({protocol:/^https$/}).nullable().optional(),targetGroup:z.string().trim().min(1).max(120).nullable().optional()});
-type Draft=z.infer<typeof Draft>&{adFormat?:AdFormat|null;media?:{kind:"IMAGE"|"VIDEO",ref:string}[];galleryShown?:boolean;actions?:string[];cardTexts?:string[];cardLinks?:string[];cardLabels?:string[];ctaLabel?:string;ctaCopyCode?:string;replaceIndex?:number;pricingMode?:"AUTO"|"BUDGET";expected?:"BUDGET"|"AUDIENCE";estimated?:boolean;previewKey?:string;approvedCreativeKey?:string;resolvedSlot?:string;estimatedReach?:number;estimateCount?:number;carouselCount?:number;cardCursor?:number};
+type Draft=z.infer<typeof Draft>&{adFormat?:AdFormat|null;media?:{kind:"IMAGE"|"VIDEO",ref:string}[];galleryShown?:boolean;actions?:string[];cardTexts?:string[];cardLinks?:string[];cardLabels?:string[];ctaLabel?:string;ctaCopyCode?:string;buttonPlan?:{type:'REPLY'|'URL'|'COPY';label:string;url?:string|null;code?:string|null}[];replaceIndex?:number;pricingMode?:"AUTO"|"BUDGET";expected?:"BUDGET"|"AUDIENCE";estimated?:boolean;previewKey?:string;previewTransport?:string;approvedCreativeKey?:string;resolvedSlot?:string;estimatedReach?:number;estimateCount?:number;carouselCount?:number;cardCursor?:number};
 export function draftPreview(d:Draft,now:number){
  const missing:string[]=[];if(!d.date)missing.push("dia ou período");if(!d.localTime&&!d.window?.times?.length)missing.push("horário ou faixa de horários");if(!d.budgetCents)missing.push("orçamento de publicidade");if(!d.category)missing.push("categoria");
  const slots=scheduleCandidates(d).filter(s=>Date.parse(s)>now+hours(12));
@@ -33,7 +33,7 @@ export function draftPreview(d:Draft,now:number){
  if(selected?.id==="IMAGE"&&!media.some(m=>m.kind==="IMAGE"))missing.push("uma imagem JPG ou PNG");
  if(selected?.id==="VIDEO"&&!media.some(m=>m.kind==="VIDEO"))missing.push("um vídeo MP4");
  if(selected?.id==="CAROUSEL"&&(media.length<Math.max(2,d.carouselCount??2)||media.length>5||!media.every(m=>m.kind===media[0].kind)))missing.push("mídias do carrossel");
- if(selected?.id==="CTA"&&!d.link&&!d.ctaCopyCode||selected?.id==="CAROUSEL"&&!d.link&&!(d.cardLinks?.length===media.length&&d.cardLinks.every(Boolean)))missing.push("o link HTTPS ou código do botão");
+ if(selected?.id==="CTA"&&!d.link&&!d.ctaCopyCode&&!MixedButtons.safeParse(d.buttonPlan?.map(b=>b.type==="REPLY"?{type:b.type,label:b.label}:b.type==="URL"?{type:b.type,label:b.label,url:b.url}:{type:b.type,label:b.label,code:b.code})).success||selected?.id==="CAROUSEL"&&!d.link&&!(d.cardLinks?.length===media.length&&d.cardLinks.every(Boolean)))missing.push("o link HTTPS ou código do botão");
  const summary=["*Campanha*",local?"📍 "+local:"","🗓️ "+scheduleLabel(d),d.resolvedSlot&&slots.length>1?"Horário sugerido: "+new Date(d.resolvedSlot).toLocaleString("pt-BR",{timeZone:"America/Sao_Paulo"}):"","💰 "+(d.budgetCents?(d.estimated?"Estimativa: ":"")+brl(d.budgetCents):"Orçamento a definir"),d.desiredAudience?"Meta: "+d.desiredAudience.toLocaleString("pt-BR")+" pessoas (alcance potencial)":""].filter(Boolean).join("\n");
  const preview=["*PRÉVIA DO ANÚNCIO*",d.text,d.link??"",summary].filter(Boolean).join("\n\n");
  const campaign=!missing.length?CampaignInput.safeParse({title:d.title,category:d.category,geo:d.geo??{},desiredAudience:d.desiredAudience??1,budgetCents:d.budgetCents,scheduledAt,mode:"SIMULATED"}):null;
@@ -160,9 +160,10 @@ export class SelfAssistant{
   await save(out,p,code);
  };
  const opt=(label:string,id:string)=>({label,id});
- const isOk=/^(?:ok|sim|confirmar|confirmo|esta perfeito|perfeito|ficou perfeito|gostei|aprovar|pode seguir)$/.test(q);
+ const isOk=/^(?:ok|sim|confirmar|confirmo|esta perfeito|perfeito|ficou perfeito|gostei|aprovar|pode seguir)[.!]*$/.test(q)||step==="FINAL"&&/^(?:pode (?:mandar|enviar|gerar) (?:o )?pix|confirmo a campanha|vamos pagar)[.!]*$/.test(q);
  const creativeOk=isOk||/^(?:(?:esta|ta|ficou|est[aá])\s+)?(?:otim[oa]|perfeit[oa]|excelente|muito bom|muito boa|bom|boa|show|adorei|gostei muito|pode ser|pode usar|pode continuar)[.!]*$/.test(q);
- const creative=()=>{requireThat(d?.adFormat&&d.text,"DRAFT_INCOMPLETE");if(d.adFormat==="CAROUSEL")requireThat(d.carouselCount&&d.media?.length===d.carouselCount&&d.cardTexts?.length===d.carouselCount&&d.cardTexts.every(t=>t.trim()&&t.length<=160)&&d.cardLinks?.length===d.carouselCount&&d.cardLinks.every(Boolean),"CAROUSEL_INCOMPLETE");return Creative.parse({text:d.text,link:d.adFormat==="CAROUSEL"?undefined:d.link??undefined,media:["IMAGE","VIDEO","CAROUSEL","CTA"].includes(d.adFormat)?d.media??[]:[],format:d.adFormat==="CAROUSEL"?"CAROUSEL":"STANDARD",presentation:d.adFormat,actions:["BUTTONS","LIST"].includes(d.adFormat)?d.actions:undefined,cardTexts:d.adFormat==="CAROUSEL"?d.cardTexts:undefined,cardLinks:d.adFormat==="CAROUSEL"?d.cardLinks:undefined,cardLabels:d.adFormat==="CAROUSEL"&&d.cardLabels?.length===d.media?.length&&d.cardLabels?.every(Boolean)?d.cardLabels:undefined,ctaCopyCode:d.adFormat==="CTA"?d.ctaCopyCode:undefined,ctaLabel:d.adFormat==="CTA"?d.ctaLabel:undefined})};
+ const mixed=()=>d?.buttonPlan?.map(b=>b.type==="REPLY"?{type:b.type,label:b.label}:b.type==="URL"?{type:b.type,label:b.label,url:b.url}:{type:b.type,label:b.label,code:b.code});
+ const creative=()=>{requireThat(d?.adFormat&&d.text,"DRAFT_INCOMPLETE");if(d.adFormat==="CAROUSEL")requireThat(d.carouselCount&&d.media?.length===d.carouselCount&&d.cardTexts?.length===d.carouselCount&&d.cardTexts.every(t=>t.trim()&&t.length<=160)&&d.cardLinks?.length===d.carouselCount&&d.cardLinks.every(Boolean),"CAROUSEL_INCOMPLETE");return Creative.parse({text:d.text,link:d.adFormat==="CAROUSEL"||d.buttonPlan?.length?undefined:d.link??undefined,media:["IMAGE","VIDEO","CAROUSEL","CTA"].includes(d.adFormat)?d.media??[]:[],format:d.adFormat==="CAROUSEL"?"CAROUSEL":"STANDARD",presentation:d.adFormat,actions:["BUTTONS","LIST"].includes(d.adFormat)?d.actions:undefined,cardTexts:d.adFormat==="CAROUSEL"?d.cardTexts:undefined,cardLinks:d.adFormat==="CAROUSEL"?d.cardLinks:undefined,cardLabels:d.adFormat==="CAROUSEL"&&d.cardLabels?.length===d.media?.length&&d.cardLabels?.every(Boolean)?d.cardLabels:undefined,ctaCopyCode:d.adFormat==="CTA"&&!d.buttonPlan?.length?d.ctaCopyCode:undefined,ctaLabel:d.adFormat==="CTA"&&!d.buttonPlan?.length?d.ctaLabel:undefined,mixedButtons:d.adFormat==="CTA"?mixed():undefined})};
  const afterCreative=()=>nextCampaignField(d??{},!!ctx.agent&&!ctx.geoAnswered);
  const syncCardTitle=()=>{if(d?.adFormat==="CAROUSEL"){d.text=d.cardTexts?.[0]??"";d.title=d.text.slice(0,120);}};
  const migrateCardLinks=()=>{if(d?.adFormat==="CAROUSEL"&&d.link&&!d.cardLinks){d.cardLinks=(d.media??[]).map(()=>d!.link!);delete d.link;}};migrateCardLinks();
@@ -185,7 +186,7 @@ export class SelfAssistant{
   const oldMedia=d.media??[];
   d.adFormat=f;d.text=oldText;d.title=oldText.slice(0,120);
   delete d.previewKey;delete d.approvedCreativeKey;delete d.replaceIndex;
-  delete d.cardTexts;delete d.cardLinks;delete d.cardLabels;delete ctx.cardLabelsRequired;delete d.carouselCount;delete d.cardCursor;delete d.actions;delete d.link;delete d.ctaCopyCode;
+  delete d.cardTexts;delete d.cardLinks;delete d.cardLabels;delete ctx.cardLabelsRequired;delete d.carouselCount;delete d.cardCursor;delete d.actions;delete d.link;delete d.ctaCopyCode;delete d.buttonPlan;
   delete ctx.needsPurchaseCTA;delete ctx.purchaseDraftLink;delete ctx.purchaseViaInstagramOffered;delete ctx.agentQuestion;delete ctx.expectedMedia;
   if(f==="CAROUSEL"){
    d.media=oldMedia.slice(0,1);d.cardTexts=oldText&&oldText.length<=160?[oldText]:[];
@@ -213,16 +214,18 @@ export class SelfAssistant{
   const {profile,cr,kind}=await storedCreative(cid);const assets=[];
   for(const asset of cr.media){const f=await readOwnedMedia(this.m,profile.id,asset.ref,asset.kind);assets.push({...f,kind:asset.kind});}
   requireThat(await this.enabled(a,i),"CONSENT_REVOKED");
-  if(typeof this.c.previewCreative==="function")requireThat(await this.c.previewCreative(a,i,kind,cr.text,cr.link,assets,"",{actions:cr.actions,cardTexts:cr.cardTexts,cardLinks:cr.cardLinks,cardLabels:cr.cardLabels,ctaLabel:cr.ctaLabel,ctaCopyCode:cr.ctaCopyCode}),"PREVIEW_NOT_SENT");
+  if(typeof this.c.previewReadable==="function"&&conversational)requireThat(await this.c.previewReadable(a,i,kind,cr.text,cr.link,assets,"",{actions:cr.actions,cardTexts:cr.cardTexts,cardLinks:cr.cardLinks,cardLabels:cr.cardLabels,ctaLabel:cr.ctaLabel,ctaCopyCode:cr.ctaCopyCode,mixedButtons:cr.mixedButtons}),"PREVIEW_NOT_SENT");
+  else if(typeof this.c.previewCreative==="function")requireThat(await this.c.previewCreative(a,i,kind,cr.text,cr.link,assets,"",{actions:cr.actions,cardTexts:cr.cardTexts,cardLinks:cr.cardLinks,cardLabels:cr.cardLabels,ctaLabel:cr.ctaLabel,ctaCopyCode:cr.ctaCopyCode,mixedButtons:cr.mixedButtons}),"PREVIEW_NOT_SENT");
   else await this.reply(a,i,cr.text);
  };
  const showPreview=async()=>{
-  const cr=creative();const key=creativeKey();if(d!.previewKey===key)return;delete d!.previewKey;const assets=[];
+  const cr=creative();const key=creativeKey();if(d!.previewKey===key&&(!conversational||d!.previewTransport==="READABLE"))return;delete d!.previewKey;const assets=[];
   if(cr.media.length){const profile=await this.advertiser(a);for(const asset of cr.media){const f=await readOwnedMedia(this.m,profile.id,asset.ref,asset.kind);assets.push({...f,kind:asset.kind})}}
   requireThat(await this.enabled(a,i),"CONSENT_REVOKED");
-  if(typeof this.c.previewCreative==="function"){const sent=await this.c.previewCreative(a,i,d!.adFormat!,cr.text,cr.link,assets,"",{actions:cr.actions,cardTexts:cr.cardTexts,cardLinks:cr.cardLinks,cardLabels:cr.cardLabels,ctaLabel:cr.ctaLabel,ctaCopyCode:cr.ctaCopyCode});requireThat(sent,"PREVIEW_NOT_SENT");}
+  if(conversational&&typeof this.c.previewReadable==="function"){requireThat(await this.c.previewReadable(a,i,d!.adFormat!,cr.text,cr.link,assets,"",{actions:cr.actions,cardTexts:cr.cardTexts,cardLinks:cr.cardLinks,cardLabels:cr.cardLabels,ctaLabel:cr.ctaLabel,ctaCopyCode:cr.ctaCopyCode,mixedButtons:cr.mixedButtons}),"PREVIEW_NOT_SENT");}
+  else if(typeof this.c.previewCreative==="function"){const sent=await this.c.previewCreative(a,i,d!.adFormat!,cr.text,cr.link,assets,"",{actions:cr.actions,cardTexts:cr.cardTexts,cardLinks:cr.cardLinks,cardLabels:cr.cardLabels,ctaLabel:cr.ctaLabel,ctaCopyCode:cr.ctaCopyCode,mixedButtons:cr.mixedButtons});requireThat(sent,"PREVIEW_NOT_SENT");}
   else await this.reply(a,i,cr.text);
-  d!.previewKey=key;
+  d!.previewKey=key;d!.previewTransport=conversational?"READABLE":"NATIVE";
  };
  const page=(rows:any[],prefix:string,label:(r:any)=>string)=>{const n=Number(ctx.page??0),offset=n*6;return [...rows.slice(offset,offset+6).map((r,j)=>opt(label(r),prefix+String(offset+j))),...(rows.length>offset+6?[opt("Mais", "MB_NEXT")]:[]),...(n>0?[opt("Página anterior","MB_PREV")]:[])]};
  const render=async(notice="")=>{
@@ -239,7 +242,7 @@ export class SelfAssistant{
    case "ADV":return show(prefix+(conversational&&aiMode?"Legal! O que você gostaria de divulgar? Se já tem um anúncio e quer consultar ou alterar, é só me dizer.":"O que deseja fazer?"),[opt("Criar anúncio","MB_ADV_NEW"),opt("Meus anúncios","MB_ADV_LIST"),...(d?[opt("Retomar anúncio","MB_ADV_RESUME")]:[])]);
    case "ADMIN":return show(prefix+(conversational&&aiMode?"Posso te ajudar a cadastrar grupos, ajustar horários e categorias, revisar anúncios recebidos ou acompanhar seus ganhos. O que você precisa?":"O que deseja fazer?"),[opt("Meus grupos","MB_ADMIN_GROUPS"),opt("Recebimentos","MB_ADMIN_BALANCE"),opt("Espaços cadastrados","MB_ADMIN_INV"),...(conversational&&aiMode?[opt("Propostas","MB_ADMIN_OFFERS")]:[])]);
    case "RESUME":return show(prefix+"Você tem um anúncio em andamento.",[opt("Retomar anúncio","MB_ADV_RESUME"),opt("Novo anúncio","MB_NEW_DRAFT")]);
-   case "FORMATS":return show(prefix+(conversational&&aiMode?"Me conte o que você quer divulgar. Já tem um texto, imagem, público, data ou orçamento? Pode mandar tudo de uma vez. Se estiver em dúvida, posso mostrar exemplos dos formatos.":"Qual formato prefere?"),[...formats.map(f=>opt(f.label,"MB_FMT_"+f.id)),opt("Ver exemplos","MB_EXAMPLES")]);
+   case "FORMATS":return show(prefix+(conversational&&aiMode?"Me conte o que você quer divulgar. Já tem um anúncio pronto ou quer que eu monte uma proposta? Se tiver um orçamento em mente, posso adaptar a campanha a ele.":"Qual formato prefere?"),[...formats.map(f=>opt(f.label,"MB_FMT_"+f.id)),opt("Ver exemplos","MB_EXAMPLES")]);
    case "AGENT":{const out=await this.reply(a,i,notice||ctx.agentQuestion||"Me conte mais sobre o anúncio que deseja criar.");return save(out);}
    case "TEXT":return show(prefix+(conversational&&aiMode?"O que você quer comunicar no anúncio? Pode me contar sobre seu produto ou serviço que eu te ajudo com o texto.":"Envie o texto do anúncio."+(aiMode?" Ou peça: IA: crie um texto sobre meu produto.":"")));
    case "CARD_COUNT":return show(prefix+"Quantos cartões deseja no carrossel?",[2,3,4,5].map(n=>opt(n+" cartões","MB_COUNT_"+n)));
@@ -253,7 +256,7 @@ export class SelfAssistant{
    case "CARD_EDIT_TEXT":return show(prefix+"Cartão "+((d?.cardCursor??0)+1)+" · Envie o novo texto (até 160 caracteres).");
    case "MEDIA":{const n=d?.media?.length??0,wanted=d?.carouselCount??2;return show(prefix+(d?.adFormat==="CAROUSEL"?(n>=wanted?"Envie mais mídias (até 5).":n?"Envie mais "+(wanted-n)+" mídia(s) do mesmo tipo ("+n+"/"+wanted+").":wanted>2?"Envie "+wanted+" imagens ou vídeos do mesmo tipo.":"Envie de 2 a 5 imagens ou vídeos do mesmo tipo."):"Envie "+(d?.adFormat==="IMAGE"||ctx.expectedMedia==="IMAGE"?"uma imagem.":"um vídeo.")));}
    case "REPLACE":return show(prefix+"Envie a nova mídia.");
-   case "LINK":return show(prefix+(conversational?"O botão deve abrir um site ou copiar algum código? Me diga o endereço ou o conteúdo que deseja copiar.":"Envie um link HTTPS ou escreva copiar: seguido do conteúdo exato do botão."));
+   case "LINK":if(d?.buttonPlan?.length){const missing=d.buttonPlan.filter(b=>b.type==="URL"&&!b.url||b.type==="COPY"&&!b.code);return show(prefix+"Para terminar os botões, falta "+missing.map(b=>b.type==="URL"?"o endereço de "+b.label:"o código de "+b.label).join(" e ")+". Pode mandar os dois juntos.");}return show(prefix+(conversational?"O botão deve abrir um site ou copiar algum código? Me diga o endereço ou o conteúdo que deseja copiar.":"Envie um link HTTPS ou escreva copiar: seguido do conteúdo exato do botão."));
    case "ACTIONS":return show(prefix+"Envie os rótulos separados por | (até "+(d?.adFormat==="BUTTONS"?3:10)+"). Ex.: Cardápio | Contato");
    case "REVIEW":{try{await showPreview()}catch{if(d)delete d.previewKey;return show(prefix+"Não consegui enviar a prévia. Tente novamente.",[opt("Revisar","MB_REVIEW")]);}return show(prefix+(ctx.editSource?"Salvar alterações neste anúncio?":ctx.agent&&d?.adFormat==="CTA"&&ctx.purchaseDraftLink&&d?.link===ctx.purchaseDraftLink?"O botão "+(d?.ctaLabel??"Abrir link")+" desta prévia abre o Instagram da loja. Está bom assim ou prefere outro link?" :conversational?"O que achou da prévia? Quer mudar algo ou podemos seguir?":"O anúncio está OK?"),[opt("OK","MB_CREATIVE_OK"),opt("Editar","MB_EDIT")]);}
    case "EDIT":return show(prefix+"O que quer editar?",[...(d?.adFormat==="CAROUSEL"?[]:[opt("Texto","MB_EDIT_TEXT")]),...(ctx.editSource?[]:[opt("Formato","MB_EDIT_FORMAT")]),...(["IMAGE","VIDEO","CAROUSEL","CTA"].includes(d?.adFormat??"")?[opt("Mídias","MB_EDIT_MEDIA")]:[]),...(["CTA","CAROUSEL"].includes(d?.adFormat??"")?[opt(d?.adFormat==="CAROUSEL"?"Links dos cartões":d?.ctaCopyCode?"Código para copiar":"Link ou código","MB_EDIT_LINK"),opt(d?.adFormat==="CAROUSEL"?"Botão dos cartões":"Rótulo do botão","MB_EDIT_CTA")]:[]),...(["BUTTONS","LIST"].includes(d?.adFormat??"")?[opt("Botões / itens","MB_EDIT_ACTIONS")]:[]),...(d?.adFormat==="CAROUSEL"?[opt("Texto dos cartões","MB_EDIT_CARDS")]:[])]);
@@ -347,6 +350,15 @@ export class SelfAssistant{
    aiMode=true;delete ctx.llmNotice;if(ctx.initialRequest&&/^(?:sim|aceito|pode continuar|vamos la|ok)$/.test(q)){request=ctx.initialRequest;q=norm(request);}delete ctx.initialRequest;
   }
   let guidance:Awaited<ReturnType<typeof guideTurn>>=null;
+  if(conversational&&d&&!fromReaction&&!mapped&&!incomingMedia.length&&/^(?:revisar|(?:me )?mostr[ae] (?:a )?previa(?: de novo| novamente)?|(?:reenvie|mande|envie) (?:a )?previa(?: de novo| novamente)?|(?:a previa )?nao apareceu|nao consegui ver(?: a previa)?)[.!?]*$/.test(q)&&nextCreative()==="REVIEW"){
+   delete d.previewKey;await showPreview();if(s?.pending)return show("Reenviei a prévia. Seu pedido continua aguardando a mesma confirmação.",choices.filter(c=>!c.id.startsWith("MB_BACK_")),true,s.pending,s.pending_code);step="REVIEW";return render();
+  }
+  if(conversational&&d?.buttonPlan?.length&&!s?.pending&&!mapped){const code=/^copiar:\s*/i.exec(request),url=httpsInput(request);const missing=d.buttonPlan.filter(b=>code?b.type==="COPY"&&!b.code:url?b.type==="URL"&&!b.url:false);if(missing.length===1&&(code||url)){const value=code?request.slice(code[0].length):url!;if(!value.trim()||value.length>2048)return render("Informe o conteúdo válido, com até 2.048 caracteres.");if(code)missing[0].code=value;else missing[0].url=value;delete d.previewKey;delete d.approvedCreativeKey;step=nextCreative();return render();}}
+  if(conversational&&!fromReaction&&!s?.pending&&!ctx.editSource&&!incomingMedia.length&&["ROOT","ADV","ADMIN","FORMATS","AGENT","RESUME"].includes(step)&&startCampaignRequest(request)){
+   role="ADVERTISER";
+   if(d&&(d.text||d.media?.length||d.budgetCents||d.desiredAudience||d.date||d.localTime||d.category||Object.keys(d.geo??{}).length||d.adFormat)){step="RESUME";return render();}
+   d=d??fresh();ctx={agent:aiMode,agentOperation:"CREATE_AD",agentHistory:[]};step="FORMATS";return render();
+  }
   // Critical amounts are parsed locally only when the user explicitly requests
   // a single-field correction. This invalidates the old confirmation, not pays it.
   if(conversational&&aiMode&&d&&s?.pending?.type==="CAMPAIGN"&&step==="FINAL"){
@@ -359,10 +371,11 @@ export class SelfAssistant{
    guidance=await guideTurn(this.provider,request,role,step,d??{},choices.map(c=>c.label),ctx.agentHistory??[],this.m.now(),(d?.media??[]).map(m=>m.kind));
    if(!await this.enabled(a,i)||this.c.selfIdentity(a)!==i)return;
    const answer=guidance?.reply&&!/MB_|confirmar [a-f0-9]{8}|https?:\/\/|R\$\s*\d|\b(?:configurei|aprovei|paguei|publiquei|criei a campanha|pagamento confirmado)\b/i.test(guidance.reply)?guidance.reply:"";
-   const explicitEdit=/\b(?:mude|troque|altere|corrija|ajuste|prefiro|alterar|editar|aumente|reduza)\b/.test(q);
+   const explicitEdit=/\b(?:mude|troque|altere|corrija|ajuste|prefiro|alterar|editar|aumente|reduza|adicione|inclua|coloque|remova|retire|exclua)\b/.test(q)||guidance?.intent==="EDIT_AD"&&!!guidance.campaignPatch;
    const pendingQuestion=!!s?.pending&&!explicitEdit;
+   const specificPreview=!!guidance?.campaignPatch&&(!!guidance.campaignPatch.buttonPlan?.length||!!guidance.campaignPatch.exampleText);
    const accountRead=!!guidance?.intent&&["LIST_ADS","AD_DATA","VIEW_AD","STATUS","GROUPS","BALANCE","OFFERS","INVENTORY"].includes(guidance.intent)&&!/^como\b/.test(q);
-   if(guidance&&((!accountRead&&(guidance.kind==="QUESTION"||guidance.kind==="EXAMPLES"))||pendingQuestion)){
+   if(guidance&&((!accountRead&&!specificPreview&&(guidance.kind==="QUESTION"||guidance.kind==="EXAMPLES"))||pendingQuestion)){
     if((guidance?.kind==="EXAMPLES"||/\b(?:mostr\w*|ver|envi\w*)\b.*\bexemplos\b/.test(q))&&typeof this.c.previewModels==="function")await this.c.previewModels(a,i,"Exemplos de formatos do MarkBot",()=>this.enabled(a,i));
     // An informational turn does not alter a draft, confirmation or payment.
     return show(answer||(pendingQuestion?"Seu pedido continua aguardando confirmação. Nenhuma operação foi executada.":"Posso mostrar as opções e ajudar a escolher. Conte o que você pretende fazer."),choices.filter(c=>!c.id.startsWith("MB_BACK_")),!!choices.find(c=>c.id.startsWith("MB_BACK_")),s?.pending??null,s?.pending_code??null);
@@ -449,12 +462,12 @@ export class SelfAssistant{
   }
   const freeBrief=role==="ADVERTISER"&&!!d&&step==="FORMATS"&&!formatFromRequest(request)&&!["modelos","ver exemplos"].includes(q)&&request.length>=12;
   const literalCardInput=step==="LINK"&&/^copiar:\s*/i.test(request)||d?.adFormat==="CAROUSEL"&&(step==="CARD_COUNT"&&(/^[2-5]$/.test(q)||carouselCountFromRequest(request)!==null)||step==="CARD_TEXT"&&request.length<=160&&!creativeRequest(request)&&!/^MB_|^__/i.test(request)||step==="CARD_LINK"&&!!httpsInput(request)||step==="CARD_LABEL"&&request.length<=20);
-  if(conversational&&aiMode&&d&&role==="ADVERTISER"&&s?.pending?.type==="CAMPAIGN"&&guidance?.kind==="FLOW"&&(guidance.intent==="EDIT_AD"||/\b(?:mude|troque|altere|corrija|ajuste|prefiro|alterar)\b/.test(q))){ctx.agent=true;step="AGENT";}
-  const agentStart=(campaignRequest(request)||freeBrief||guidance?.intent==="CREATE_AD")&&!ctx.editSource&&!s?.pending&&(!d||["ROOT","ADV","FORMATS","RESUME"].includes(step));
+  if(conversational&&aiMode&&d&&role==="ADVERTISER"&&s?.pending?.type==="CAMPAIGN"&&guidance?.kind==="FLOW"&&(guidance.intent==="EDIT_AD"||/\b(?:mude|troque|altere|corrija|ajuste|prefiro|alterar|adicione|inclua|coloque|remova|retire|exclua)\b/.test(q))){ctx.agent=true;step="AGENT";}
+  const agentStart=(campaignRequest(request)||freeBrief||guidance?.intent==="CREATE_AD"||!!guidance?.campaignPatch&&(!!guidance.campaignPatch.text||!!guidance.campaignPatch.buttonPlan?.length||!!guidance.campaignPatch.exampleText||!!guidance.campaignPatch.budgetCents))&&!ctx.editSource&&!s?.pending&&(!d||["ROOT","ADV","FORMATS","RESUME"].includes(step));
   if(aiMode&&!literalCardInput&&!mapped&&!fromReaction&&(!isOk||step==="AGENT")&&!(step==="REVIEW"&&creativeOk)&&!/^MB_|^confirmar\b/i.test(request)&&!["sair","encerrar","parar","menu","trocar perfil","voltar","volta","retornar","anterior","cancelar","status","pix","revisar","editar"].includes(q)&&(agentStart||ctx.agent&&role==="ADVERTISER"&&d&&["AGENT","FORMATS","TEXT","LINK","MEDIA","REVIEW","CATEGORY","DATE","TIME","GEO","PRICE","BUDGET","REACH","ACTIONS","CARD_COUNT","CARD_TEXT","CARD_LINK","CARD_LABEL","TARGET"].includes(step))){
    if(agentStart&&(!ctx.agent||!d)){if(d&&(d.text||d.media?.length)){step="RESUME";return render("Você já tem um rascunho. Retome ou inicie outro.");}d=d??fresh();role="ADVERTISER";ctx={agent:true,agentOperation:"CREATE_AD",agentHistory:[]};}
    if(d){
-    const before=JSON.stringify([d.text,d.adFormat,d.media,d.link,d.ctaLabel,d.ctaCopyCode,d.actions,d.cardTexts,d.cardLinks,d.cardLabels,d.carouselCount]),history=(ctx.agentHistory??[]) as string[];
+    const before=JSON.stringify([d.text,d.adFormat,d.media,d.link,d.ctaLabel,d.ctaCopyCode,d.buttonPlan,d.actions,d.cardTexts,d.cardLinks,d.cardLabels,d.carouselCount]),history=(ctx.agentHistory??[]) as string[];
     if(agentStart||campaignRequest(request)){if(/\b(?:imagem|foto)\b/.test(q))ctx.expectedMedia="IMAGE";else if(/\bvideo\b/.test(q))ctx.expectedMedia="VIDEO";if(/\binstagram\b/.test(q))ctx.needsInstagram=true;if(/\bcomprar agora\b/.test(q)){ctx.needsPurchaseCTA=true;d.adFormat="CTA";d.ctaLabel="Comprar agora";}}
     let mediaNotice="";
     if(incomingMedia.length){
@@ -466,7 +479,7 @@ export class SelfAssistant{
     if(!await this.enabled(a,i)||this.c.selfIdentity(a)!==i)return;
     if(rememberAgentInput(request))ctx.agentHistory=[...history,request].slice(-12);
     if(turn){
-     if(turn.text){d.text=turn.text;d.title=turn.text.slice(0,120);}
+     if(turn.text&&!turn.exampleText){d.text=turn.text;d.title=turn.text.slice(0,120);}
      if(turn.category)d.category=turn.category;
      if(turn.geo){d.geo={...d.geo,...turn.geo};ctx.geoAnswered=true;}if(turn.geoAny){d.geo={};ctx.geoAnswered=true;}
      if(turn.format&&(!ctx.formatLocked||ctx.formatLocked===turn.format)&&(!ctx.needsPurchaseCTA||turn.format==="CTA"||explicitFormat===turn.format)&&(!d.media?.length||["IMAGE","VIDEO","CTA","CAROUSEL"].includes(turn.format))){
@@ -480,17 +493,19 @@ export class SelfAssistant{
       if(turn.cardLabels?.length&&turn.cardLabels.length<=(d.carouselCount??5))d.cardLabels=turn.cardLabels;
      }
      if(turn.instagramLink)ctx.instagramLink=turn.instagramLink;
-     if(d.adFormat!=="CAROUSEL"&&!d.ctaCopyCode&&turn.link&&(!ctx.needsPurchaseCTA||!ctx.instagramLink||turn.link!==ctx.instagramLink||acceptsInstagram||d.link===turn.link||/\b(?:usar|use|utilize|comprar pelo|compras pelo|compra pelo)\b.*\binstagram\b/.test(q)))d.link=turn.link;
+     if(d.adFormat!=="CAROUSEL"&&!d.buttonPlan?.length&&!d.ctaCopyCode&&turn.link&&(!ctx.needsPurchaseCTA||!ctx.instagramLink||turn.link!==ctx.instagramLink||acceptsInstagram||d.link===turn.link||/\b(?:usar|use|utilize|comprar pelo|compras pelo|compra pelo)\b.*\binstagram\b/.test(q)))d.link=turn.link;
      if(ctx.needsInstagram&&ctx.instagramLink&&d.text&&d.link!==ctx.instagramLink&&!d.text.includes(ctx.instagramLink)){const suffix="\nInstagram: "+ctx.instagramLink;d.text=d.text.slice(0,1800-suffix.length)+suffix;d.title=d.text.slice(0,120);}
-     if(turn.ctaCopyCode&&d.adFormat==="CTA"){d.ctaCopyCode=turn.ctaCopyCode;delete d.link;}
-     if(turn.ctaLabel)d.ctaLabel=turn.ctaLabel;
+     if(turn.buttonPlan?.length){if(d.adFormat!=="CTA")changeFormat("CTA");const old=d.buttonPlan??[];d.buttonPlan=turn.buttonPlan.map((b,n)=>{const prev=old.find(x=>x.type===b.type&&x.label===b.label)??(old[n]?.type===b.type?old[n]:undefined);return b.type==="URL"?{...b,url:b.url??prev?.url??null}:b.type==="COPY"?{...b,code:b.code??prev?.code??null}:b;});delete d.link;delete d.ctaCopyCode;delete d.ctaLabel;delete d.actions;delete ctx.needsPurchaseCTA;delete ctx.formatLocked;}
+     if(turn.ctaCopyCode&&d.adFormat==="CTA"&&!d.buttonPlan?.length){d.ctaCopyCode=turn.ctaCopyCode;delete d.link;}
+     if(turn.ctaLabel&&!d.buttonPlan?.length)d.ctaLabel=turn.ctaLabel;
      if(turn.targetGroup)d.targetGroup=null;
      if(turn.date){d.date=turn.date.date;d.window={...d.window,endDate:turn.date.endDate};delete d.resolvedSlot;}
      if(turn.time){d.localTime=turn.time.localTime;d.window={endDate:d.window?.endDate,...turn.time.window};delete d.resolvedSlot;}
      if(turn.budgetCents){d.budgetCents=turn.budgetCents;d.desiredAudience=null;d.pricingMode="BUDGET";}
      else if(turn.desiredAudience){d.desiredAudience=turn.desiredAudience;d.budgetCents=null;d.pricingMode="AUTO";}
     }
-    if(before!==JSON.stringify([d.text,d.adFormat,d.media,d.link,d.ctaLabel,d.ctaCopyCode,d.actions,d.cardTexts,d.cardLinks,d.cardLabels,d.carouselCount])){delete d.previewKey;delete d.approvedCreativeKey;}
+    if(before!==JSON.stringify([d.text,d.adFormat,d.media,d.link,d.ctaLabel,d.ctaCopyCode,d.buttonPlan,d.actions,d.cardTexts,d.cardLinks,d.cardLabels,d.carouselCount])){delete d.previewKey;delete d.approvedCreativeKey;}
+    if(conversational&&turn?.exampleText&&!d.text){const plan=d.buttonPlan??[];const buttons=plan.map(b=>"[ "+b.label+" ] · "+(b.type==="REPLY"?"Resposta rápida":b.type==="URL"?"Link: "+(b.url??"a definir"):"Copiar: "+(b.code??"a definir")));const example=turn.exampleText.replace(/https?:\/\/[^\s]+/gi,"[link de exemplo]"),body=["*Prévia ilustrativa — não é uma campanha pronta*",example,...buttons].join("\n\n");if(typeof this.c.sendVisualPreview==="function"&&plan.length)await this.c.sendVisualPreview(a,i,example,plan,body,true);else await this.reply(a,i,body);step="AGENT";ctx.agentQuestion=turn.question&&!/MB_|confirmar [a-f0-9]{8}|https?:\/\//i.test(turn.question)?turn.question:"Gostou desse formato? Me conte o que deseja divulgar ou quanto pretende investir para eu adaptar a proposta.";return render();}
     if((turn||acceptsInstagram)&&d.adFormat==="CTA"&&ctx.needsPurchaseCTA&&ctx.instagramLink&&!d.link&&!d.ctaCopyCode&&d.text){
      d.link=ctx.instagramLink;ctx.purchaseDraftLink=d.link;delete ctx.purchaseViaInstagramOffered;delete ctx.agentQuestion;delete d.previewKey;delete d.approvedCreativeKey;
      step=nextCreative();return render();
@@ -498,8 +513,11 @@ export class SelfAssistant{
     if(turn&&ctx.needsInstagram&&!ctx.instagramLink){ctx.agentQuestion="Qual é o link do Instagram da loja?";step="AGENT";return render(mediaNotice+ctx.agentQuestion);}
     if(turn||acceptsInstagram){delete ctx.agentQuestion;delete ctx.purchaseViaInstagramOffered;}
     if(q==="__agent_media"&&ctx.agentQuestion){step="AGENT";return render(mediaNotice+ctx.agentQuestion);}
-    if(!turn&&!acceptsInstagram&&q!=="__agent_media"){if(step==="AGENT"||agentStart){step="AGENT";return render((ctx.agentQuestion?"Ainda estou com seu rascunho. "+ctx.agentQuestion:mediaNotice+"Não consegui interpretar os detalhes agora. Pode tentar novamente?"));}}
-    else {const next=nextCreative();if(step==="AGENT"||next!=="REVIEW"||!d.approvedCreativeKey||d.approvedCreativeKey!==creativeKey()){step=next;return render(mediaNotice.trim());}const after=afterCreative();if(after!==step){step=after;return render(mediaNotice.trim());}}
+    if(!turn&&!acceptsInstagram&&q!=="__agent_media"){if(step==="AGENT"||agentStart){
+     if(conversational&&guidance?.intent==="CREATE_AD"&&!d.text&&!d.media?.length&&!d.adFormat&&!d.budgetCents&&!d.date&&!d.localTime&&!d.category&&!d.desiredAudience&&!Object.keys(d.geo??{}).length&&startCampaignRequest(request)){step="FORMATS";return render();}
+     if(conversational&&rememberAgentInput(request)){ctx.retryRequest=request;step="AGENT";return render("Ainda não consegui entender os detalhes. Pode me contar um pouco mais sobre o que deseja divulgar ou dizer tentar novamente?");}
+     step="AGENT";return render((ctx.agentQuestion?"Ainda estou com seu rascunho. "+ctx.agentQuestion:mediaNotice+"Não consegui interpretar os detalhes agora. Pode tentar novamente?"));}}
+    else {const next=nextCreative();if(conversational&&turn?.budgetCents&&next!=="REVIEW"){mediaNotice+="Com "+brl(d.budgetCents!)+" de orçamento, vou adaptar a proposta. O alcance será estimado conforme as condições e os grupos disponíveis. ";}if(conversational&&turn?.question&&next!=="REVIEW"&&!/MB_|confirmar [a-f0-9]{8}|https?:\/\/|R\$\s*\d/i.test(turn.question)){step="AGENT";ctx.agentQuestion=turn.question;return render(mediaNotice+turn.question);}if(step==="AGENT"||next!=="REVIEW"||!d.approvedCreativeKey||d.approvedCreativeKey!==creativeKey()){step=next;return render(mediaNotice.trim());}const after=afterCreative();if(after!==step){step=after;return render(mediaNotice.trim());}}
    }
   }
   if(aiMode&&!mapped&&!fromReaction&&!isOk&&!(step==="REVIEW"&&ctx.agent&&creativeOk)&&!(step==="PRICE"&&/\d/.test(request))&&!/^(?:sair|encerrar|parar|menu|trocar perfil|voltar|volta|retornar|anterior|cancelar|status|pix|quero ver pix|quero ver o pix|simular pagamento|meus anuncios|minhas campanhas|meus grupos|saldo|propostas|retomar anuncio|sou anunciante|anunciante|administrador|admin|quero anunciar|anunciar|criar anuncio|novo anuncio|nova campanha|0|revisar)$/.test(q)&&!(invoked!==undefined&&/^(?:quero anunciar|quero divulgar|crie um anuncio)\b/.test(q))){
@@ -553,7 +571,7 @@ export class SelfAssistant{
    const {profile,p,cr,kind}=await storedCreative(active),r=await this.m.report(profile,active);const editable=await this.m.canEditExisting(profile,active);
    if(d){step="CAMPAIGN";return render("Você já tem um rascunho em andamento. Conclua ou cancele o rascunho antes de editar outro anúncio.");}
    const local=new Date(r.campaign.scheduled_at),date=new Intl.DateTimeFormat("en-CA",{timeZone:"America/Sao_Paulo",year:"numeric",month:"2-digit",day:"2-digit"}).format(local),localTime=new Intl.DateTimeFormat("en-GB",{timeZone:"America/Sao_Paulo",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).format(local);
-   d={...fresh(),title:r.campaign.title,text:cr.text,category:r.campaign.category,geo:r.campaign.geo,adFormat:kind,media:cr.media,link:cr.link,actions:cr.actions,cardTexts:kind==="CAROUSEL"?(cr.cardTexts??cr.media.map(()=>cr.text.slice(0,160))):undefined,cardLinks:kind==="CAROUSEL"?(cr.cardLinks??cr.media.map(()=>cr.link!)):undefined,cardLabels:cr.cardLabels,carouselCount:kind==="CAROUSEL"?cr.media.length:undefined,ctaLabel:cr.ctaLabel,ctaCopyCode:cr.ctaCopyCode,date:editable?date:null,localTime:editable?localTime:null,budgetCents:editable?r.campaign.budget_cents:null,desiredAudience:editable&&!r.campaign.maximize_budget?r.campaign.desired_audience:null};
+   d={...fresh(),title:r.campaign.title,text:cr.text,category:r.campaign.category,geo:r.campaign.geo,adFormat:kind,media:cr.media,link:cr.link,actions:cr.actions,cardTexts:kind==="CAROUSEL"?(cr.cardTexts??cr.media.map(()=>cr.text.slice(0,160))):undefined,cardLinks:kind==="CAROUSEL"?(cr.cardLinks??cr.media.map(()=>cr.link!)):undefined,cardLabels:cr.cardLabels,carouselCount:kind==="CAROUSEL"?cr.media.length:undefined,ctaLabel:cr.ctaLabel,ctaCopyCode:cr.ctaCopyCode,buttonPlan:cr.mixedButtons,date:editable?date:null,localTime:editable?localTime:null,budgetCents:editable?r.campaign.budget_cents:null,desiredAudience:editable&&!r.campaign.maximize_budget?r.campaign.desired_audience:null};
    ctx=editable?{editSource:active,editRevision:p.id}:{};
    step="EDIT";return render(editable?"Edite o conteúdo e confirme a nova prévia. Seu pagamento permanece o mesmo.":"O anúncio original está encerrado ou comprometido. Você pode editar uma cópia para uma nova campanha, sem alterar o original.");
   }
@@ -590,7 +608,7 @@ export class SelfAssistant{
   if(step==="FORMATS"){
    if(q==="mb_examples"||q==="modelos"||q==="ver exemplos"){if(typeof this.c.previewModels==="function")await this.c.previewModels(a,i,"Conheça nossos produtos e serviços!",()=>this.enabled(a,i));return render();}
    const f=formatFromRequest(request);if(!f)return render("Escolha um formato.");
-   if(d.adFormat!==f){d.media=[];d.actions=undefined;d.cardTexts=undefined;d.cardLinks=undefined;d.cardLabels=undefined;delete ctx.cardLabelsRequired;delete ctx.formatLocked;delete d.link;delete d.ctaCopyCode;d.carouselCount=undefined;d.cardCursor=undefined;delete d.previewKey;delete d.approvedCreativeKey;if(f==="CAROUSEL"){d.text="";d.title="";}delete d.replaceIndex;}
+   if(d.adFormat!==f){d.media=[];d.actions=undefined;d.cardTexts=undefined;d.cardLinks=undefined;d.cardLabels=undefined;delete ctx.cardLabelsRequired;delete ctx.formatLocked;delete d.link;delete d.ctaCopyCode;delete d.buttonPlan;d.carouselCount=undefined;d.cardCursor=undefined;delete d.previewKey;delete d.approvedCreativeKey;if(f==="CAROUSEL"){d.text="";d.title="";}delete d.replaceIndex;}
    d.adFormat=f;step=nextCreative();return render();
   }
   if(step==="TEXT"){if(!request||request.length>1800||/^mb_/i.test(request))return render("Envie um texto de até 1.800 caracteres.");d.text=request;d.title=request.slice(0,120);step=nextCreative();return render();}
@@ -620,9 +638,9 @@ export class SelfAssistant{
    if(q==="__media_updated"||q==="revisar"){step=nextCreative();return render();}
    return render();
   }
-  if(step==="LINK"){const copy=/^copiar:\s*/i.exec(request);if(copy&&d.adFormat==="CTA"){const code=request.slice(copy[0].length);if(!code.trim()||code.length>2048)return render("Informe um código de até 2.048 caracteres.");d.ctaCopyCode=code;delete d.link;d.ctaLabel="Copiar código";delete d.previewKey;delete d.approvedCreativeKey;step=nextCreative();return render();}const link=httpsInput(request);if(!link)return render("Link inválido. Ex.: https://exemplo.com");if(d.adFormat==="CAROUSEL"){d.cardCursor=0;step="CARD_LINK";return render();}d.link=link;delete d.ctaCopyCode;step=nextCreative();return render();}
+  if(step==="LINK"){if(d.buttonPlan?.length){return render("Me informe os destinos dos botões que faltam, por favor.");}const copy=/^copiar:\s*/i.exec(request);if(copy&&d.adFormat==="CTA"){const code=request.slice(copy[0].length);if(!code.trim()||code.length>2048)return render("Informe um código de até 2.048 caracteres.");d.ctaCopyCode=code;delete d.link;d.ctaLabel="Copiar código";delete d.previewKey;delete d.approvedCreativeKey;step=nextCreative();return render();}const link=httpsInput(request);if(!link)return render("Link inválido. Ex.: https://exemplo.com");if(d.adFormat==="CAROUSEL"){d.cardCursor=0;step="CARD_LINK";return render();}d.link=link;delete d.ctaCopyCode;step=nextCreative();return render();}
   if(step==="ACTIONS"){const arr=request.split("|").map(x=>x.trim());if(!arr.length||arr.length>(d.adFormat==="BUTTONS"?3:10)||arr.some(x=>!x||x.length>(d!.adFormat==="BUTTONS"?20:24))||new Set(arr).size!==arr.length)return render("Opções inválidas.");d.actions=arr;step="REVIEW";return render();}
-  if(step==="REVIEW"){if(q==="mb_review"||q==="revisar"){delete d.previewKey;return render();}if(q==="mb_edit"||q==="editar"){step="EDIT";return render();}if(q==="mb_creative_ok"||isOk||ctx.agent&&creativeOk){if(d.previewKey!==creativeKey())return render("A prévia precisa ser enviada antes da aprovação.");d.approvedCreativeKey=d.previewKey;if(ctx.editSource){const cid=String(ctx.editSource);try{await this.m.editExisting(await this.advertiser(a),cid,String(ctx.editRevision),creative());}catch(e){if(e instanceof DomainError&&e.code==="CAMPAIGN_LOCKED"){delete ctx.editSource;delete ctx.editRevision;d.date=null;d.localTime=null;d.window=undefined;d.resolvedSlot=undefined;d.budgetCents=null;d.desiredAudience=null;step="DATE";return render("O anúncio original não pode mais ser alterado. Se desejar, conclua uma nova campanha com este conteúdo.");}throw e;}d=null;ctx={showStored:true};active=cid;step="CAMPAIGN";return render("Anúncio atualizado. Nenhuma nova cobrança.");}step=afterCreative();return render();}return render("Escolha OK ou Editar.");}
+  if(step==="REVIEW"){if(q==="mb_review"||q==="revisar"){delete d.previewKey;return render();}if(q==="mb_edit"||q==="editar"){step="EDIT";return render();}if(q==="mb_creative_ok"||isOk||ctx.agent&&creativeOk){if(d.previewKey!==creativeKey()||conversational&&d.previewTransport!=="READABLE")return render("Vou reenviar a prévia para você conferir antes de aprovar.");d.approvedCreativeKey=d.previewKey;if(ctx.editSource){const cid=String(ctx.editSource);try{await this.m.editExisting(await this.advertiser(a),cid,String(ctx.editRevision),creative());}catch(e){if(e instanceof DomainError&&e.code==="CAMPAIGN_LOCKED"){delete ctx.editSource;delete ctx.editRevision;d.date=null;d.localTime=null;d.window=undefined;d.resolvedSlot=undefined;d.budgetCents=null;d.desiredAudience=null;step="DATE";return render("O anúncio original não pode mais ser alterado. Se desejar, conclua uma nova campanha com este conteúdo.");}throw e;}d=null;ctx={showStored:true};active=cid;step="CAMPAIGN";return render("Anúncio atualizado. Nenhuma nova cobrança.");}step=afterCreative();return render();}return render("Escolha OK ou Editar.");}
   if(step==="EDIT"){
    const map:Record<string,string>={mb_edit_text:"TEXT",mb_edit_format:"FORMATS",mb_edit_media:"EDIT_MEDIA",mb_edit_link:d.adFormat==="CAROUSEL"?"CARD_LINK_INDEX":"LINK",mb_edit_actions:"ACTIONS",mb_edit_cards:"CARD_EDIT_INDEX",mb_edit_cta:d.adFormat==="CAROUSEL"?"CARD_LABEL_INDEX":"CTA_LABEL"};if(!map[q])return render("Escolha uma alteração.");step=map[q];return render();
   }

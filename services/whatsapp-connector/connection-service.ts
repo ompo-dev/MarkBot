@@ -1,17 +1,18 @@
 import makeWASocket,{DisconnectReason,fetchLatestWaWebVersion,jidNormalizedUser,generateWAMessageFromContent,generateMessageIDV2,downloadMediaMessage,prepareWAMessageMedia,type proto,type WASocket,type AuthenticationState,type ConnectionState,type AnyMessageContent} from "baileys";
 import pino from "pino";
 import QRCode from "qrcode";
-import {id,hash,requireThat} from "../../packages/domain";
+import {id,hash,requireThat,type AdButton} from "../../packages/domain";
 import type {Actor} from "../../packages/campaigns/market";
 import {SessionStore} from "./session-store";
 import {DestinationStore,groupDestination,destinationKey,type Destination} from "./destinations";
-import {labRich,nativeResponse,nativeRelayNodes,textFallback,nativeButtons,nativeList,nativeUrl,nativeCarousel,nativeCopy,png,type RichKind,type RichVariant} from "./rich";
+import {labRich,nativeResponse,nativeRelayNodes,textFallback,nativeButtons,nativeList,nativeUrl,nativeCarousel,nativeCopy,nativeMixed,png,type RichKind,type RichVariant} from "./rich";
 import {formats,previewActions,type AdFormat} from "./ad-formats";
 import {demoVideo} from "./demo-video";
 import {MediaAlbumBuffer,type MediaItem} from "./media-album";
 import {directAddress,selfAddresses,isSelfAddress,isFreshSelfMessage,allowSelfUpsert} from "./self-address";
 import {fetchGroupAvatar,type AvatarImage} from "./group-avatar";
 import {ownerPhoneMatches,ownWhatsAppLid,savedOwnerPhoneMatches} from "../owner-access";
+import {renderButtonPreview,type PreviewButton} from "./preview-image";
 type Status="IDLE"|"WAITING"|"CONNECTED"|"RECONNECTING"|"DISCONNECTED"|"FAILED"|"PAUSED";
 type Session={id:string;storeKey?:string;owner:string;status:Status;qr:string|null;code:string|null;error:string|null;expiresAt:number;socket?:WASocket;timer?:ReturnType<typeof setTimeout>;auth?:Awaited<ReturnType<SessionStore["auth"]>>;attempts:number;lastDisconnectCode?:number;lastDisconnectAt?:number;selected:Map<string,Destination>;groups:Map<string,Destination>;phone?:string;codeRequested:boolean;loadedAt?:number;lastIdentity?:string;resuming?:boolean;pairingRestart?:boolean};
 type Factory=(auth:AuthenticationState)=>WASocket|Promise<WASocket>;
@@ -99,7 +100,7 @@ export class ConnectionService {
   return this.sendRichSelf(a,identity,nativeCopy(text,code,label,media.imageMessage));
  }
  async testRichSelf(a:Actor,identity:string,kind:RichKind,variant:RichVariant="NATIVE"){const s=this.byIdentity(a.id,identity);requireThat(s?.status==="CONNECTED"&&s.socket,"SELF_CHAT_NOT_CONNECTED");if(variant==="TEXT")return this.sendSelf(a,identity,textFallback(kind));const socket=s.socket,content=await labRich(kind,socket,variant);requireThat(this.current(s)&&s.socket===socket,"NOT_CONNECTED");return this.sendRichSelf(a,identity,content)}
- async previewCreative(a:Actor,identity:string,kind:AdFormat,text:string,link:string|undefined,assets:{kind:"IMAGE"|"VIDEO";bytes:Buffer;mime:string}[],label?:string,options?:{actions?:string[];cardTexts?:string[];cardLinks?:string[];cardLabels?:string[];ctaLabel?:string;ctaCopyCode?:string}){
+ async previewCreative(a:Actor,identity:string,kind:AdFormat,text:string,link:string|undefined,assets:{kind:"IMAGE"|"VIDEO";bytes:Buffer;mime:string}[],label?:string,options?:{actions?:string[];cardTexts?:string[];cardLinks?:string[];cardLabels?:string[];ctaLabel?:string;ctaCopyCode?:string;mixedButtons?:AdButton[]}){
   const s=this.byIdentity(a.id,identity),socket=s?.socket;requireThat(s&&socket,"NOT_CONNECTED");
   const heading=label===""?"":"MarkBot · "+(label??"exemplo de anúncio (prévia)");
   const body=heading?heading+"\n"+text:text;
@@ -109,8 +110,8 @@ export class ConnectionService {
    if(!choices.length)return this.sendSelf(a,identity,body);
    return this.sendRichSelf(a,identity,kind==="BUTTONS"?nativeButtons(body,choices):nativeList(body,choices));
   }
-  if(kind==="CTA"&&(link||options?.ctaCopyCode)){
-   const message=options?.ctaCopyCode?nativeCopy(body,options.ctaCopyCode,options.ctaLabel??'Copiar código'):nativeUrl(body,link!,options?.ctaLabel),asset=assets[0];
+  if(kind==="CTA"&&(link||options?.ctaCopyCode||options?.mixedButtons?.length)){
+   const message=options?.mixedButtons?.length?nativeMixed(body,options.mixedButtons):options?.ctaCopyCode?nativeCopy(body,options.ctaCopyCode,options.ctaLabel??'Copiar código'):nativeUrl(body,link!,options?.ctaLabel),asset=assets[0];
    if(asset){const m=await prepareWAMessageMedia(asset.kind==="IMAGE"?{image:asset.bytes,mimetype:asset.mime}:{video:asset.bytes,mimetype:asset.mime},{upload:socket.waUploadToServer,mediaUploadTimeoutMs:15000});requireThat(m.imageMessage||m.videoMessage,"MEDIA_PREPARATION_FAILED");message.interactiveMessage!.header={hasMediaAttachment:true,imageMessage:m.imageMessage,videoMessage:m.videoMessage};}
    requireThat(this.current(s)&&s.socket===socket,"NOT_CONNECTED");return this.sendRichSelf(a,identity,message);
   }
@@ -119,6 +120,35 @@ export class ConnectionService {
    requireThat(this.current(s)&&s.socket===socket,"NOT_CONNECTED");return this.sendRichSelf(a,identity,nativeCarousel([heading,options?.cardTexts?.length&&options.cardTexts[0]!==text?text:""].filter(Boolean).join("\n"),cards));
   }
   return null;
+ }
+ // Interactive self-chat messages can be accepted by relayMessage yet never
+ // render on either client. Always use ordinary messages for a readable preview.
+ // Native payload construction remains available independently.
+ async sendVisualPreview(a:Actor,identity:string,text:string,buttons:PreviewButton[],body:string,illustrative=false){
+  let image:Buffer;
+  try{image=await renderButtonPreview(text,buttons,illustrative);}catch(e){logger.warn({error:e instanceof Error?e.name:"UNKNOWN"},"Preview image rendering failed");return this.sendSelf(a,identity,body);}
+  try{
+   const sent=await this.sendSelf(a,identity,{image,mimetype:"image/png",caption:body.length<=900?body:"Prévia visual · confira os detalhes na mensagem seguinte."});
+   return body.length<=900?sent:await this.sendSelf(a,identity,body);
+  }catch(e){logger.warn({error:e instanceof Error?e.name:"UNKNOWN"},"Preview image transport failed");return this.sendSelf(a,identity,body);}
+ }
+ async previewReadable(a:Actor,identity:string,kind:AdFormat,text:string,link:string|undefined,assets:{kind:"IMAGE"|"VIDEO";bytes:Buffer;mime:string}[],label?:string,options?:{actions?:string[];cardTexts?:string[];cardLinks?:string[];cardLabels?:string[];ctaLabel?:string;ctaCopyCode?:string;mixedButtons?:AdButton[]}){
+  const title="*"+(label||"Prévia do anúncio")+"*";
+  const buttons=options?.mixedButtons?.map(b=>b.type==="REPLY"?"[ "+b.label+" ] · Resposta rápida":b.type==="URL"?"[ "+b.label+" ] · Link\n"+b.url:"[ "+b.label+" ] · Copiar\n"+b.code)??(kind==="BUTTONS"||kind==="LIST"?(options?.actions??previewActions(kind)).map(x=>"[ "+x+" ]"):kind==="CTA"?[options?.ctaCopyCode?"[ "+(options.ctaLabel??"Copiar código")+" ] · Copiar\n"+options.ctaCopyCode:"[ "+(options?.ctaLabel??"Abrir site")+" ] · Link\n"+(link??"A definir")]:[]);
+  const body=[title,text,...buttons,buttons.length?"Representação dos botões; a prévia interativa fica no painel quando o anúncio é criado.":""].filter(Boolean).join("\n\n");
+  if(kind==="CAROUSEL"){
+   const message=await this.sendSelf(a,identity,body);
+   for(const [n,asset] of assets.entries()){
+    const caption=["Cartão "+(n+1),options?.cardTexts?.[n]??text,options?.cardLabels?.[n]??"Ver detalhes",options?.cardLinks?.[n]??link??"Link a definir"].join("\n");
+    await this.sendSelf(a,identity,asset.kind==="IMAGE"?{image:asset.bytes,mimetype:asset.mime,caption}:{video:asset.bytes,mimetype:asset.mime,caption});
+   }
+   return message;
+  }
+  const asset=assets[0];
+  // Text is separate from media to avoid caption-size limits.
+  if(asset)await this.sendSelf(a,identity,asset.kind==="IMAGE"?{image:asset.bytes,mimetype:asset.mime}:{video:asset.bytes,mimetype:asset.mime});
+  const visual:PreviewButton[]=options?.mixedButtons??(kind==="BUTTONS"?(options?.actions??previewActions(kind)).map(label=>({type:"REPLY" as const,label})):kind==="LIST"?[{type:"REPLY",label:"Selecionar"}]:kind==="CTA"?[{type:options?.ctaCopyCode?"COPY":"URL",label:options?.ctaLabel??(options?.ctaCopyCode?"Copiar código":"Abrir site")}]:[]);
+  return visual.length?this.sendVisualPreview(a,identity,text,visual,body,/exemplo|ilustrativ/i.test(label??"")):this.sendSelf(a,identity,body);
  }
  async previewModels(a:Actor,identity:string,text:string,allowed:()=>Promise<boolean>){
   const sent:AdFormat[]=[],failed:AdFormat[]=[];
@@ -129,7 +159,7 @@ export class ConnectionService {
    const assets=f.id==="IMAGE"?[image]:f.id==="VIDEO"?[{kind:"VIDEO" as const,bytes:demoVideo(),mime:"video/mp4"}]:f.id==="CAROUSEL"?[image,second]:[];
    const link=f.id==="CTA"||f.id==="CAROUSEL"?"https://example.com/":undefined;
    const label=(n+1)+"/7 · "+f.label+" (exemplo)";
-   try{const result=await this.previewCreative(a,identity,f.id,text.slice(0,700),link,assets,label);if(result)sent.push(f.id);else failed.push(f.id)}catch{failed.push(f.id)}
+   try{const result=await this.previewReadable(a,identity,f.id,text.slice(0,700),link,assets,label);if(result)sent.push(f.id);else failed.push(f.id)}catch{failed.push(f.id)}
   }
   return {sent,failed};
  }

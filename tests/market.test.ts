@@ -192,6 +192,59 @@ test("LLM-first pilot discloses provider, collects out-of-order data, answers qu
   expect(calls.every(c=>!JSON.stringify(c.input).includes(code))).toBe(true);
  }finally{if(old===undefined)delete process.env.MARKBOT_CONVERSATION_MODE;else process.env.MARKBOT_CONVERSATION_MODE=old;}
 });
+test("LLM conversation starts from singular and plural ad intentions without consuming model quota",async()=>{
+ const old=process.env.MARKBOT_CONVERSATION_MODE;process.env.MARKBOT_CONVERSATION_MODE="llm";
+ let calls=0;const f=await deterministicFixture("Simple ad intention",{}, {generate:async()=>{calls++;throw Error("provider unavailable");}});
+ try{
+  await f.send("MarkBot");
+  for(const phrase of ["Quero criar um anuncio","quero criar anuncios","Gostaria de criar uma campanha","Quero anunciar","Criar anúncio","Quero montar um anúncio, por favor."]){
+   await f.send(phrase);const s=await f.state();
+   expect(s.flow_step).toBe("FORMATS");expect(s.flow_role).toBe("ADVERTISER");
+   expect(s.draft.text).toBe("");expect(f.out.at(-1)).toContain("Me conte o que você quer divulgar");
+  }
+  expect(calls).toBe(0);expect(f.native).toHaveLength(0);
+  await f.send("Quero criar um anúncio para minha loja de roupas com orçamento de R$ 150");
+  expect(calls).toBeGreaterThan(0);
+  expect((await f.state()).flow_context.retryRequest).toContain("R$ 150");
+ }finally{if(old===undefined)delete process.env.MARKBOT_CONVERSATION_MODE;else process.env.MARKBOT_CONVERSATION_MODE=old;}
+});
+test("LLM-first accepts budget before briefing and illustrates mixed buttons without inventing checkout data",async()=>{
+ const previous=process.env.MARKBOT_CONVERSATION_MODE;process.env.MARKBOT_CONVERSATION_MODE="llm";
+ const day=new Date(now+hours(96)).toISOString().slice(0,10);
+ const plan=[{type:"REPLY",label:"Tenho interesse"},{type:"URL",label:"Conhecer loja",url:null},{type:"COPY",label:"Copiar cupom",code:null}];
+ const complete=[plan[0],{...plan[1],url:"https://example.com/loja"},{...plan[2],code:"VERAO20"}];
+ const sent:any[][]=[];
+ const f=await deterministicFixture("Flexible ad and mixed buttons",{
+  sendVisualPreview:async(...args:any[])=>{sent.push(args);return id()},
+  previewReadable:async(...args:any[])=>{sent.push(args);return id()}
+ },{generate:async(system:string,input:any)=>{
+  expect(system).toContain("Você é o atendente MarkBot");
+  const request=input.request as string;
+  const base={kind:"FLOW",role:"ADVERTISER",intent:"CREATE_AD"};
+  if(request.includes("pense em"))return {...base,campaignPatch:{format:"CTA",buttonPlan:plan,exampleText:"Conheça as novidades da loja!",question:"Quanto você pretende investir?"}};
+  if(request==="R$ 200")return {...base,campaignPatch:{budgetCents:20000,question:"O que você gostaria de divulgar?"}};
+  if(request.includes("Minha loja"))return {...base,campaignPatch:{text:"Confira as novidades da nossa loja de roupas!",category:"RETAIL",format:"CTA",buttonPlan:complete,geoAny:true,date:day,time:"09:00"}};
+  if(request.includes("mude"))return {...base,campaignPatch:{buttonPlan:[{type:"REPLY",label:"Quero saber mais"},complete[1],complete[2]]}};
+  throw Error("Unexpected request: "+request);
+ }});
+ try{
+  await f.send("MarkBot");await f.send("Quero criar um anúncio");
+  await f.send("pense em um pra mim, quero 3 botões, de ação, link e copiar, me mostre a prévia");
+  let s=await f.state();expect(s.flow_step).toBe("AGENT");expect(s.draft.text).toBe("");expect(s.draft.buttonPlan).toHaveLength(3);expect(s.pending).toBeNull();
+  expect(sent[0][2]).toBe("Conheça as novidades da loja!");expect(sent[0][5]).toBe(true);expect(f.out.at(-1)).toContain("Quanto");
+  await f.send("R$ 200");s=await f.state();expect(s.draft.budgetCents).toBe(20000);expect(s.draft.buttonPlan).toHaveLength(3);expect(f.out.at(-1)).toContain("divulgar");
+  await f.send("Minha loja de roupas, https://example.com/loja, cupom VERAO20, "+day+" às 9h, sem filtro de localização.");
+  s=await f.state();expect(s.flow_step).toBe("REVIEW");expect(s.draft.budgetCents).toBe(20000);expect(s.draft.buttonPlan[2].code).toBe("VERAO20");
+  expect(sent.at(-1)![7].mixedButtons).toHaveLength(3);expect(s.pending).toBeNull();
+  await f.send("mude o primeiro botão para Quero saber mais");s=await f.state();expect(s.flow_step).toBe("REVIEW");expect(s.draft.buttonPlan[0].label).toBe("Quero saber mais");expect(s.draft.buttonPlan[2].code).toBe("VERAO20");
+  await f.send("OK");s=await f.state();expect(s.flow_step).toBe("FINAL");expect(s.pending.campaign.budgetCents).toBe(20000);expect(s.pending.creative.mixedButtons).toHaveLength(3);expect(s.active_campaign_id).toBeNull();
+  expect(f.native).toHaveLength(0);
+  await f.send("Pode mandar o Pix");s=await f.state();expect(s.flow_step).toBe("CAMPAIGN");expect(s.active_campaign_id).toBeTruthy();
+  const payment=await one(db,"SELECT * FROM payments WHERE campaign_id=$1",[s.active_campaign_id]);expect(payment.amount_cents).toBe(20000);expect(payment.local_demo).toBe(true);
+  expect(f.out.some(x=>x.includes("MARKBOT-TESTE-NAO-PAGAVEL:"))).toBe(true);
+  await f.send("Simular pagamento");expect((await one(db,"SELECT status FROM payments WHERE id=$1",[payment.id])).status).toBe("PAID");
+ }finally{if(previous===undefined)delete process.env.MARKBOT_CONVERSATION_MODE;else process.env.MARKBOT_CONVERSATION_MODE=previous;}
+});
 test("agent collects an image caption, asks missing offer and links, and keeps the campaign confirmation deterministic",async()=>{
  const dir=await mkdtemp(join(tmpdir(),"markbot-agent-")),old=process.env.MEDIA_DIR;process.env.MEDIA_DIR=dir;
  const initial="Sou anunciante quero que crie um anuncio para minha loja de roupas em Porto Alegre onde terei uma promocao, coloque um botao de comprar agora e um link para visitar nosso instagram e coloque a imagem que vou mandar";

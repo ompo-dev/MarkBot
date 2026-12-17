@@ -165,7 +165,7 @@ export class WebCampaigns {
         const assets=await Promise.all(creative.media.map(async asset=>({...await readOwnedMedia(this.market,row.advertiser_id,asset.ref,asset.kind),kind:asset.kind})));
         const format=creative.presentation??(creative.format==="CAROUSEL"?"CAROUSEL":assets[0]?.kind??(creative.link?"CTA":"TEXT"));
         requireThat((await this.consent(a))?.identity_hash===identity,"SELF_CHAT_DISABLED");
-        transportId=await this.connector.previewCreative(a,identity,format,creative.text,creative.link,assets,"Prévia do seu anúncio",creative);
+        transportId=await (typeof this.connector.previewReadable==="function"?this.connector.previewReadable(a,identity,format,creative.text,creative.link,assets,"Prévia do seu anúncio",creative):this.connector.previewCreative(a,identity,format,creative.text,creative.link,assets,"Prévia do seu anúncio",creative));
       }catch{/* A transport error can occur after submission. Preserve the receipt. */}
       await this.market.db.query("UPDATE self_chat_receipts SET state=$4,transport_id=$5 WHERE admin_id=$1 AND identity_hash=$2 AND event_id=$3 AND direction='OUT'",[a.id,identity,row.id,transportId?"SENT":"UNCERTAIN",transportId]);
     }

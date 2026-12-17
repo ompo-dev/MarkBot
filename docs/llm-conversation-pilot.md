@@ -11,6 +11,15 @@ As mensagens comuns são texto simples, sem botões nem menus numerados.
 Os criativos de exemplo e prévias mantêm os formatos nativos. A primeira
 mensagem apresenta o assistente e informa brevemente o uso de IA, com
 link de privacidade e opção de recusa por texto.
+No chat consigo mesmo, o relay de um payload interativo não comprova
+renderização. Por isso a prévia conversacional usa uma imagem PNG dos
+botões, com detalhes na legenda e fallback de texto. A prévia web é
+interativa. O payload nativo continua disponível para teste do transporte;
+não confundir imagem ilustrativa com botão nativo funcional no celular.
+Até três botões mistos (resposta, link HTTPS e cópia) são aceitos no mesmo
+criativo. Exemplos sem briefing não são persistidos como conteúdo aprovado.
+O assistente pode perguntar primeiro pelo orçamento ou receber um anúncio
+pronto; campos ausentes são validados antes da confirmação financeira.
 
 O modelo interpreta a intenção e extrai campos validados em JSON.
 O servidor controla a identidade, as permissões, o rascunho persistido,

@@ -1,6 +1,6 @@
 import {proto,prepareWAMessageMedia,normalizeMessageContent,type WASocket,type BinaryNode} from "baileys";
 import {deflateSync} from "node:zlib";
-import {requireThat} from "../../packages/domain";
+import {requireThat,MixedButtons,type AdButton} from "../../packages/domain";
 export type RichKind="BUTTONS"|"LIST"|"CTA"|"CAROUSEL";
 export type RichVariant="NATIVE"|"CARD"|"TEXT";
 type NativeButton=proto.Message.InteractiveMessage.NativeFlowMessage.INativeFlowButton;
@@ -17,6 +17,10 @@ export function nativeRelayNodes(message:proto.IMessage):BinaryNode[]{
 export function nativeButtons(text:string,choices:{label:string,id:string}[]):proto.IMessage{
  requireThat(text.length<=4096&&choices.length>=1&&choices.length<=3&&choices.every(c=>c.label.length<=20&&c.id.length<=200),"INVALID_RICH_MESSAGE");
  return single(text,choices.map(c=>quick(c.label,c.id)));
+}
+export function nativeMixed(text:string,buttons:AdButton[]):proto.IMessage{
+ requireThat(text.length<=4096,"INVALID_RICH_MESSAGE");
+ return single(text,MixedButtons.parse(buttons).map((b,i)=>b.type==="REPLY"?quick(b.label,"MB_PREVIEW_"+(i+1)):b.type==="URL"?button("cta_url",{display_text:b.label,url:b.url,merchant_url:b.url}):button("cta_copy",{display_text:b.label,copy_code:b.code})));
 }
 export function nativeList(text:string,choices:{label:string,id:string}[]):proto.IMessage{
  requireThat(text.length<=4096&&choices.length>=1&&choices.length<=10&&choices.every(c=>c.label.length<=24&&c.id.length<=200),"INVALID_RICH_MESSAGE");

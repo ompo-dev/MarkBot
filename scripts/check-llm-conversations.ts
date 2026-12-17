@@ -21,13 +21,13 @@ const latencies:number[]=[];
 let calls=0,failures=0;
 const provider:FlowProvider={generate:async(...args)=>{calls++;const start=performance.now();try{return await base.generate(...args)}catch(e){failures++;throw e}finally{latencies.push(Math.round(performance.now()-start))}}};
 async function persona(name:string,groups:any[]=[]){
- const a=await market.createUser(name,"ADMIN"),identity=id(),out:string[]=[],previews:any[]=[];
- const c={selfIdentity:()=>identity,hasConnectedIdentity:()=>true,sendSelf:async(_a:any,_i:any,msg:any)=>{out.push(typeof msg==="string"?msg:msg.caption??"mídia");return id()},sendRichSelf:async(_a:any,_i:any,msg:any)=>{out.push(msg.interactiveMessage.body.text);return id()},groups:async()=>groups,selectedDestination:async(_a:any,key:string)=>groups.find(g=>g.key===key),previewModels:async()=>{out.push("EXAMPLES_SENT")},previewCreative:async(...args:any[])=>{previews.push(args);return id()}} as unknown as ConnectionService;
+ const a=await market.createUser(name,"ADMIN"),identity=id(),out:string[]=[],previews:any[]=[],visuals:any[]=[];
+ const c={selfIdentity:()=>identity,hasConnectedIdentity:()=>true,sendSelf:async(_a:any,_i:any,msg:any)=>{out.push(typeof msg==="string"?msg:msg.caption??"mídia");return id()},sendRichSelf:async(_a:any,_i:any,msg:any)=>{out.push(msg.interactiveMessage.body.text);return id()},groups:async()=>groups,selectedDestination:async(_a:any,key:string)=>groups.find(g=>g.key===key),previewModels:async()=>{out.push("EXAMPLES_SENT")},previewCreative:async(...args:any[])=>{previews.push(args);return id()},previewReadable:async(...args:any[])=>{previews.push(args);return id()},sendVisualPreview:async(...args:any[])=>{visuals.push(args);return id()}} as unknown as ConnectionService;
  await new SelfChat(market,c).consent(a,true);
  const ai=new SelfAssistant(market,c,provider);
  const state=()=>one(db,"SELECT * FROM ai_self_sessions WHERE admin_id=$1",[a.id]);
  async function send(text:string){await ai.receive(a,identity,id(),text);const s=await state();console.log(name,JSON.stringify({input:text,step:s?.flow_step,reply:out.at(-1)?.slice(0,280)}));return s;}
- return {a,identity,out,previews,state,send};
+ return {a,identity,out,previews,visuals,state,send};
 }
 async function advertiser(){
  const f=await persona("Padaria");
@@ -79,11 +79,35 @@ async function admin(){
  assert.ok((await f.state()).flow_role==="ADMIN");
  return {scenario:"administrador: orientação, configuração fora de ordem e propostas",passed:true};
 }
+async function mixed(){
+ const f=await persona("Três botões");
+ await f.send("markbot");await f.send("Quero criar um anuncio");
+ let s=await f.send("pense em um pramin, quero 3 botoes um de acao um de link outro de copiar no mesmo anuncio me mostre uma previa");
+ assert.equal(s.draft.buttonPlan?.length,3);assert.equal(new Set(s.draft.buttonPlan.map((b:any)=>b.type)).size,3);
+ assert.equal(s.draft.text,"");assert.equal(f.visuals.length,1);assert.equal(s.pending,null);
+ s=await f.send("Tenho orçamento de R$ 200.");
+ assert.equal(s.draft.budgetCents,20000);assert.equal(s.draft.buttonPlan.length,3);
+ s=await f.send("Minha loja de roupas. O anúncio deve dizer: Confira nossas novidades! O link é https://example.com/loja e o código para copiar é VERAO20. Categoria comércio, dia "+day+" às 9h, sem restrição de localização.");
+ assert.equal(s.flow_step,"REVIEW");assert.equal(s.draft.budgetCents,20000);
+ assert.equal(f.previews.at(-1)?.[7]?.mixedButtons?.length,3);
+ s=await f.send("OK");assert.equal(s.flow_step,"FINAL");assert.equal(s.pending.campaign.budgetCents,20000);assert.equal(s.pending.creative.mixedButtons.length,3);
+ assert.equal(s.active_campaign_id,null);
+ return {scenario:"três botões: exemplo sem briefing, orçamento antecipado, anúncio e confirmação",passed:true};
+}
+async function ready(){
+ const f=await persona("Anúncio pronto");
+ await f.send("markbot");
+ const s=await f.send("Já tenho meu anúncio pronto: Pão fresco todos os dias! Quero divulgar exatamente esse texto sem imagem, na categoria alimentação, dia "+day+" às 9h, sem filtro de localização. Tenho R$ 150 de orçamento.");
+ assert.equal(s.flow_step,"REVIEW");assert.equal(s.draft.text,"Pão fresco todos os dias!");assert.equal(s.draft.budgetCents,15000);
+ const final=await f.send("OK");assert.equal(final.flow_step,"FINAL");assert.equal(final.pending.campaign.budgetCents,15000);
+ return {scenario:"anúncio pronto sem seleção de perfil nem formato prévio",passed:true};
+}
 try{
  // Sequential acceptance separates provider reliability from the isolated
  // concurrency/429 stress tests in gemini-quota.test.ts.
- const results=[];for(const run of [advertiser,coupon,admin])results.push((await Promise.allSettled([run()]))[0]);
- const records=results.map((r,i)=>r.status==="fulfilled"?r.value:{scenario:["anunciante","cupom","administrador"][i],passed:false,error:String(r.reason?.message??r.reason).slice(0,250)});
+ const runs=process.argv.includes("--mixed")?[mixed,ready]:[advertiser,coupon,admin,mixed,ready];
+ const results=[];for(const run of runs)results.push((await Promise.allSettled([run()]))[0]);
+ const records=results.map((r,i)=>r.status==="fulfilled"?r.value:{scenario:runs[i].name,passed:false,error:String(r.reason?.message??r.reason).slice(0,250)});
  const sorted=latencies.sort((a,b)=>a-b);
  console.log("LIVE_LLM_REPORT",JSON.stringify({records,calls,failures,p50:sorted[Math.floor(sorted.length/2)]??0,p95:sorted[Math.ceil(sorted.length*.95)-1]??0}));
  if(records.some(r=>!r.passed))process.exitCode=1;

@@ -1,7 +1,7 @@
 FROM oven/bun:1.4.4-alpine
 USER root
 WORKDIR /app
-RUN apk add --no-cache git ca-certificates
+RUN apk add --no-cache git ca-certificates fontconfig font-dejavu
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
 COPY apps/api apps/api
