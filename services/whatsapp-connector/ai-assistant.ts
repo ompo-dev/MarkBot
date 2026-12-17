@@ -123,7 +123,9 @@ export class SelfAssistant{
  let request=(invoked??raw).trim();if(request.length>3000)return;
  const menu=s?.last_reply_id?await one(this.m.db,"SELECT choices FROM ai_self_menus WHERE admin_id=$1 AND identity_hash=$2 AND message_id=$3 AND expires_at>now()",[a.id,i,s.last_reply_id]):null;
  const choices=(menu?.choices??[]) as {label:string;id:string}[];
- const literalZero=request==="0"&&["RULE_MIN","RULE_DAYS"].includes(s?.flow_step);const mapped=s?.flow_step==="CARD_COUNT"&&/^\d{1,2}$/.test(request)&&request!=="0"?choices.find(c=>c.id==="MB_COUNT_"+request):!literalZero&&/^\d{1,2}$/.test(request)?(request==="0"?choices.find(c=>c.id.startsWith("MB_BACK_")):choices.filter(c=>!c.id.startsWith("MB_BACK_"))[Number(request)-1]):choices.find(c=>norm(c.label)===norm(request));
+ const plain=llmFirst()&&aiAvailable();
+ const literalZero=request==="0"&&["RULE_MIN","RULE_DAYS"].includes(s?.flow_step);const named=choices.filter(c=>norm(c.label)===norm(request)||/^MB_(GROUP|INV|CAM|OFFER)_\d+$/.test(c.id)&&norm(c.label.replace(/ ✓$/,"").split(" · ")[0])===norm(request));
+ const mapped=s?.flow_step==="CARD_COUNT"&&/^\d{1,2}$/.test(request)&&request!=="0"?choices.find(c=>c.id==="MB_COUNT_"+request):!plain&&!literalZero&&/^\d{1,2}$/.test(request)?(request==="0"?choices.find(c=>c.id.startsWith("MB_BACK_")):choices.filter(c=>!c.id.startsWith("MB_BACK_"))[Number(request)-1]):named.length===1?named[0]:undefined;
  if(mapped)request=mapped.id;else if(fromReaction)return;
  // Native payloads and confirmation codes must belong to the current menu.
  if(/^MB_/i.test(request)&&!choices.some(c=>c.id===request))return;
@@ -135,6 +137,7 @@ export class SelfAssistant{
  let aiMode=aiAvailable()&&preference?.enabled===true;
  let role=(s?.flow_role??null) as "ADMIN"|"ADVERTISER"|null,step=s?.flow_step??(role==="ADVERTISER"?"ADV":role==="ADMIN"?"ADMIN":"ROOT"),d=(s?.draft??null) as Draft|null,ctx=(s?.flow_context??{}) as Record<string,any>,active=s?.active_campaign_id??null;
  step=recoverStep(role,step,!!d,ctx,!!active);if(step==="ROOT")role=null;
+ if(conversational&&ctx.retryRequest&&/^(?:tentar novamente|tente novamente|tentar de novo|repita|retry)$/.test(q)){request=ctx.retryRequest;q=norm(request);}
  // Persist only draft-related metadata with the draft, not administrator selection or menus.
  const restoreDraftContext=()=>{if(d){const saved=(d as Draft&{flowMeta?:Record<string,unknown>}).flowMeta;ctx={...ctx,...saved};}};
  if(role==="ADVERTISER"&&d&&!["ADV","ADS","CAMPAIGN","DATA","RESUME"].includes(step))restoreDraftContext();
@@ -144,7 +147,18 @@ export class SelfAssistant{
   return this.save(a,i,[],out,p,code,d,role,active,step,ctx);
  };
  let conversationalReply="";
- const show=async(message:string,options:{label:string;id:string}[]=[],back=true,p:any=null,code:string|null=null)=>{const out=await this.buttons(a,i,(conversationalReply?conversationalReply+"\n\n":"")+message,options,back?"PROFILE":undefined);conversationalReply="";await save(out,p,code)};
+ const show=async(message:string,options:{label:string;id:string}[]=[],back=true,p:any=null,code:string|null=null)=>{
+  let body=(conversationalReply?conversationalReply+"\n\n":"")+message;conversationalReply="";
+  if(!conversational){const out=await this.buttons(a,i,body,options,back?"PROFILE":undefined);return save(out,p,code);}
+  // Keep internal choices for safe text matching, but never render a menu
+  // or quick-reply buttons in the conversational experience.
+  const listing=["GROUPS","INVENTORY","ADS","OFFERS"].includes(step);
+  if(listing&&options.length)body+="\n\n"+options.filter(c=>!["MB_NEXT","MB_PREV"].includes(c.id)).map(c=>"• "+c.label).join("\n")+(options.some(c=>c.id==="MB_NEXT")?"\n\nSe quiser ver mais, me diga.":"");
+  requireThat(await this.enabled(a,i)&&this.c.selfIdentity(a)===i,"AI_CONSENT_REVOKED");
+  const out=await this.reply(a,i,body);
+  await this.m.db.query("INSERT INTO ai_self_menus(admin_id,identity_hash,message_id,choices) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",[a.id,i,out,JSON.stringify([...options,...(back?[{label:"Voltar",id:"MB_BACK_PROFILE"}]:[])])]);
+  await save(out,p,code);
+ };
  const opt=(label:string,id:string)=>({label,id});
  const isOk=/^(?:ok|sim|confirmar|confirmo|esta perfeito|perfeito|ficou perfeito|gostei|aprovar|pode seguir)$/.test(q);
  const creativeOk=isOk||/^(?:(?:esta|ta|ficou|est[aá])\s+)?(?:otim[oa]|perfeit[oa]|excelente|muito bom|muito boa|bom|boa|show|adorei|gostei muito|pode ser|pode usar|pode continuar)[.!]*$/.test(q);
@@ -221,13 +235,13 @@ export class SelfAssistant{
   }
   const prefix=notice?notice+"\n\n":"";
   switch(step){
-   case "ROOT":return conversational&&aiMode?show(prefix+"Oi! Sou o MarkBot. Vou te ajudar a montar sua campanha ou organizar seus grupos. Você pode me contar os detalhes na ordem que quiser, pedir exemplos ou tirar dúvidas. Você quer anunciar ou administrar grupos?",[opt("Administrador","MB_ROLE_ADMIN"),opt("Anunciante","MB_ROLE_ADV")],false):show(prefix+"Como quer usar o MarkBot?\nDigite sair para encerrar.",[opt("Administrador de grupos","MB_ROLE_ADMIN"),opt("Anunciante","MB_ROLE_ADV"),...(aiAvailable()?[opt(aiMode?"Desativar IA":"Ativar IA",aiMode?"MB_AI_OFF":"MB_AI_ON")]:[])],false);
-   case "ADV":return show(prefix+"O que deseja fazer?",[opt("Criar anúncio","MB_ADV_NEW"),opt("Meus anúncios","MB_ADV_LIST"),...(d?[opt("Retomar anúncio","MB_ADV_RESUME")]:[])]);
+   case "ROOT":return conversational&&aiMode?show(prefix+"Oi! Sou o MarkBot, seu assistente de anúncios. Como posso te ajudar hoje?",[opt("Administrador","MB_ROLE_ADMIN"),opt("Anunciante","MB_ROLE_ADV")],false):show(prefix+"Como quer usar o MarkBot?\nDigite sair para encerrar.",[opt("Administrador de grupos","MB_ROLE_ADMIN"),opt("Anunciante","MB_ROLE_ADV"),...(aiAvailable()?[opt(aiMode?"Desativar IA":"Ativar IA",aiMode?"MB_AI_OFF":"MB_AI_ON")]:[])],false);
+   case "ADV":return show(prefix+(conversational&&aiMode?"Legal! O que você gostaria de divulgar? Se já tem um anúncio e quer consultar ou alterar, é só me dizer.":"O que deseja fazer?"),[opt("Criar anúncio","MB_ADV_NEW"),opt("Meus anúncios","MB_ADV_LIST"),...(d?[opt("Retomar anúncio","MB_ADV_RESUME")]:[])]);
    case "ADMIN":return show(prefix+(conversational&&aiMode?"Posso te ajudar a cadastrar grupos, ajustar horários e categorias, revisar anúncios recebidos ou acompanhar seus ganhos. O que você precisa?":"O que deseja fazer?"),[opt("Meus grupos","MB_ADMIN_GROUPS"),opt("Recebimentos","MB_ADMIN_BALANCE"),opt("Espaços cadastrados","MB_ADMIN_INV"),...(conversational&&aiMode?[opt("Propostas","MB_ADMIN_OFFERS")]:[])]);
    case "RESUME":return show(prefix+"Você tem um anúncio em andamento.",[opt("Retomar anúncio","MB_ADV_RESUME"),opt("Novo anúncio","MB_NEW_DRAFT")]);
    case "FORMATS":return show(prefix+(conversational&&aiMode?"Me conte o que você quer divulgar. Já tem um texto, imagem, público, data ou orçamento? Pode mandar tudo de uma vez. Se estiver em dúvida, posso mostrar exemplos dos formatos.":"Qual formato prefere?"),[...formats.map(f=>opt(f.label,"MB_FMT_"+f.id)),opt("Ver exemplos","MB_EXAMPLES")]);
    case "AGENT":{const out=await this.reply(a,i,notice||ctx.agentQuestion||"Me conte mais sobre o anúncio que deseja criar.");return save(out);}
-   case "TEXT":return show(prefix+"Envie o texto do anúncio."+(aiMode?" Ou peça: IA: crie um texto sobre meu produto.":""));
+   case "TEXT":return show(prefix+(conversational&&aiMode?"O que você quer comunicar no anúncio? Pode me contar sobre seu produto ou serviço que eu te ajudo com o texto.":"Envie o texto do anúncio."+(aiMode?" Ou peça: IA: crie um texto sobre meu produto.":"")));
    case "CARD_COUNT":return show(prefix+"Quantos cartões deseja no carrossel?",[2,3,4,5].map(n=>opt(n+" cartões","MB_COUNT_"+n)));
    case "CARD_TEXT":return show(prefix+"Cartão "+((d?.cardCursor??0)+1)+"/"+d?.carouselCount+" · Envie o texto (até 160 caracteres)."+(d?.cardTexts?.[d.cardCursor??0]?"\nAtual: "+d.cardTexts[d.cardCursor??0]:""));
    case "CARD_MEDIA":{const n=d?.cardCursor??0,kind=d?.media?.[0]?.kind;return show(prefix+"Cartão "+(n+1)+"/"+d?.carouselCount+" · Envie "+(kind==="IMAGE"?"uma imagem":kind==="VIDEO"?"um vídeo":"uma imagem ou vídeo")+".",d?.media?.[n]?[opt("Manter mídia","MB_KEEP_MEDIA")]:[]);}
@@ -239,21 +253,21 @@ export class SelfAssistant{
    case "CARD_EDIT_TEXT":return show(prefix+"Cartão "+((d?.cardCursor??0)+1)+" · Envie o novo texto (até 160 caracteres).");
    case "MEDIA":{const n=d?.media?.length??0,wanted=d?.carouselCount??2;return show(prefix+(d?.adFormat==="CAROUSEL"?(n>=wanted?"Envie mais mídias (até 5).":n?"Envie mais "+(wanted-n)+" mídia(s) do mesmo tipo ("+n+"/"+wanted+").":wanted>2?"Envie "+wanted+" imagens ou vídeos do mesmo tipo.":"Envie de 2 a 5 imagens ou vídeos do mesmo tipo."):"Envie "+(d?.adFormat==="IMAGE"||ctx.expectedMedia==="IMAGE"?"uma imagem.":"um vídeo.")));}
    case "REPLACE":return show(prefix+"Envie a nova mídia.");
-   case "LINK":return show(prefix+"Envie um link HTTPS ou escreva copiar: seguido do conteúdo exato do botão.");
+   case "LINK":return show(prefix+(conversational?"O botão deve abrir um site ou copiar algum código? Me diga o endereço ou o conteúdo que deseja copiar.":"Envie um link HTTPS ou escreva copiar: seguido do conteúdo exato do botão."));
    case "ACTIONS":return show(prefix+"Envie os rótulos separados por | (até "+(d?.adFormat==="BUTTONS"?3:10)+"). Ex.: Cardápio | Contato");
-   case "REVIEW":{try{await showPreview()}catch{if(d)delete d.previewKey;return show(prefix+"Não consegui enviar a prévia. Tente novamente.",[opt("Revisar","MB_REVIEW")]);}return show(prefix+(ctx.editSource?"Salvar alterações neste anúncio?":ctx.agent&&d?.adFormat==="CTA"&&ctx.purchaseDraftLink&&d?.link===ctx.purchaseDraftLink?"O botão "+(d?.ctaLabel??"Abrir link")+" desta prévia abre o Instagram da loja. Está bom assim ou prefere outro link?":"O anúncio está OK?"),[opt("OK","MB_CREATIVE_OK"),opt("Editar","MB_EDIT")]);}
+   case "REVIEW":{try{await showPreview()}catch{if(d)delete d.previewKey;return show(prefix+"Não consegui enviar a prévia. Tente novamente.",[opt("Revisar","MB_REVIEW")]);}return show(prefix+(ctx.editSource?"Salvar alterações neste anúncio?":ctx.agent&&d?.adFormat==="CTA"&&ctx.purchaseDraftLink&&d?.link===ctx.purchaseDraftLink?"O botão "+(d?.ctaLabel??"Abrir link")+" desta prévia abre o Instagram da loja. Está bom assim ou prefere outro link?" :conversational?"O que achou da prévia? Quer mudar algo ou podemos seguir?":"O anúncio está OK?"),[opt("OK","MB_CREATIVE_OK"),opt("Editar","MB_EDIT")]);}
    case "EDIT":return show(prefix+"O que quer editar?",[...(d?.adFormat==="CAROUSEL"?[]:[opt("Texto","MB_EDIT_TEXT")]),...(ctx.editSource?[]:[opt("Formato","MB_EDIT_FORMAT")]),...(["IMAGE","VIDEO","CAROUSEL","CTA"].includes(d?.adFormat??"")?[opt("Mídias","MB_EDIT_MEDIA")]:[]),...(["CTA","CAROUSEL"].includes(d?.adFormat??"")?[opt(d?.adFormat==="CAROUSEL"?"Links dos cartões":d?.ctaCopyCode?"Código para copiar":"Link ou código","MB_EDIT_LINK"),opt(d?.adFormat==="CAROUSEL"?"Botão dos cartões":"Rótulo do botão","MB_EDIT_CTA")]:[]),...(["BUTTONS","LIST"].includes(d?.adFormat??"")?[opt("Botões / itens","MB_EDIT_ACTIONS")]:[]),...(d?.adFormat==="CAROUSEL"?[opt("Texto dos cartões","MB_EDIT_CARDS")]:[])]);
    case "EDIT_MEDIA":return show(prefix+"Qual alteração?",[...(d?.adFormat==="CAROUSEL"?[opt("Adicionar cartões","MB_ADD_MEDIA"),opt("Remover cartão","MB_REMOVE_MEDIA")]:[]),opt("Substituir mídia","MB_REPLACE_MEDIA")]);
    case "REMOVE":case "REPLACE_INDEX":return show(prefix+"Informe o número do cartão (1 a "+(d?.media?.length??0)+").");
    case "CARD_TEXTS":return show(prefix+"Envie "+(d?.media?.length??0)+" textos separados por |.");
    case "CTA_LABEL":return show(prefix+"Envie o novo rótulo do botão (até 20 caracteres).");
    case "CATEGORY":return show(prefix+"Qual a categoria do anúncio?",categoryOptions.map(c=>opt(c.label,"MB_CAT_"+c.id)));
-   case "DATE":return show(prefix+"Qual dia ou período? Ex.: amanhã ou 01/12 a 05/12.");
-   case "TIME":return show(prefix+"Qual horário? Ex.: 7h, 7h a 10h ou 7h, 18h.");
-   case "PRICE":return show(prefix+"Como quer anunciar?",[opt("Valor do investimento","MB_PRICE_BUDGET"),opt("Meta de pessoas","MB_PRICE_AUTO")]);
+   case "DATE":return show(prefix+(conversational?"Quando você gostaria que o anúncio fosse divulgado? Pode ser um dia ou um período.":"Qual dia ou período? Ex.: amanhã ou 01/12 a 05/12."));
+   case "TIME":return show(prefix+(conversational?"Tem algum horário em mente? Pode ser um horário exato ou uma faixa.":"Qual horário? Ex.: 7h, 7h a 10h ou 7h, 18h."));
+   case "PRICE":return show(prefix+(conversational?"Você prefere definir quanto quer investir ou me dizer quantas pessoas deseja alcançar, para eu estimar o valor?":"Como quer anunciar?"),[opt("Valor do investimento","MB_PRICE_BUDGET"),opt("Meta de pessoas","MB_PRICE_AUTO")]);
    case "BUDGET":return show(prefix+"Quanto deseja investir? Ex.: 150");
    case "PREF":return show(prefix+"Preferências opcionais",[opt("Localização","MB_PREF_GEO"),opt("Meta de pessoas","MB_PREF_REACH"),opt("Dia / horário","MB_PREF_DATE"),opt("Remover filtros","MB_PREF_CLEAR")]);
-   case "GEO":return show(prefix+"Onde anunciar? (opcional)\nEx.: cidade: Gravataí; bairro: Centro; rua: Brasil. Informe apenas os campos que quiser.",[opt("Sem localização","MB_GEO_SKIP")]);
+   case "GEO":return show(prefix+(conversational?"Quer divulgar em alguma cidade, bairro ou região específica, ou prefere não restringir a localização?":"Onde anunciar? (opcional)\nEx.: cidade: Gravataí; bairro: Centro; rua: Brasil. Informe apenas os campos que quiser."),[opt("Sem localização","MB_GEO_SKIP")]);
    case "REACH":return show(prefix+"Quantas pessoas quer alcançar? Ex.: 1000");
    case "TARGET":return show(prefix+"A distribuição usa grupos anônimos. Escolha localização ou meta de pessoas.",[opt("Localização","MB_PREF_GEO"),opt("Meta de pessoas","MB_PREF_REACH")]);
    case "FINAL_EDIT":return show(prefix+"O que quer ajustar?",[opt("Anúncio","MB_FINAL_CREATIVE"),opt("Investimento","MB_FINAL_PRICE"),opt("Dia / horário","MB_PREF_DATE"),opt(ctx.recurring?"Publicação única":"Publicações recorrentes","MB_RECURRENCE"),opt("Categoria","MB_FINAL_CATEGORY"),opt("Localização","MB_PREF_GEO")]);
@@ -278,7 +292,7 @@ export class SelfAssistant{
     const at=time(p.campaign.scheduledAt);
     const milheiro=pricing.version===2?quoteV2(1000,1000,0,pricingFactors(d.geo,at,this.m.now(),cr,0,1),pricing.parameters).centsPerThousand:quote(1000,d.geo,1000,0).gross;
     const msg=p.summary+"\nMilheiro de referência: "+brl(milheiro)+(recurring?"\nRecorrência: "+slots.length+" horários. Orçamento total dividido entre ocorrências; meta de alcance por horário.":"\nPublicação única dentro da janela escolhida.")+(auto?"\nValor estimado; alcance potencial, sem garantia de visualizações.":"")+"\n\nConfirmar pagamento antecipado de teste de "+brl(p.campaign.budgetCents)+"? Distribuição após pagamento. Saldo não utilizado será destinado à devolução."
-    return show(prefix+msg,[opt("Confirmar","confirmar "+code),opt("Editar","MB_FINAL_EDIT"),opt("Cancelar","MB_CANCEL")],true,{type:"CAMPAIGN",campaign,schedulePreference:scheduleLabel(d),scheduleSlots:slots,pricingVersion:pricing.version,targetId,maximizeBudget:!d.desiredAudience,upfront:true,creative:cr},code);
+    return show(prefix+msg+(conversational?"\n\nSe estiver de acordo, diga confirmar. Se quiser alterar algo, me conte.":""),[opt("Confirmar","confirmar "+code),opt("Editar","MB_FINAL_EDIT"),opt("Cancelar","MB_CANCEL")],true,{type:"CAMPAIGN",campaign,schedulePreference:scheduleLabel(d),scheduleSlots:slots,pricingVersion:pricing.version,targetId,maximizeBudget:!d.desiredAudience,upfront:true,creative:cr},code);
    }
    case "ADS":{const rows=await this.m.listCampaigns(await this.advertiser(a));ctx.rows=rows.map(r=>({id:r.id,title:r.title,status:campaignStatusLabel(r.status)}));return show(prefix+(rows.length?"Meus anúncios":"Você ainda não tem campanhas."),page(ctx.rows,"MB_CAM_",r=>r.title+" · "+r.status));}
    case "CAMPAIGN":{if(!active){step="ADS";return render();}const r=await this.m.report(await this.advertiser(a),active);if(ctx.showStored===true){try{await sendStored(active);}catch{notice="Não consegui exibir o anúncio. Use Ver anúncio para tentar novamente.";}delete ctx.showStored;}const elapsed=time(r.campaign.scheduled_at)<=this.m.now(),status=campaignStatusLabel(r.campaign.status,r.payment?.status);return show((notice?notice+"\n\n":"")+r.campaign.title+"\n"+status+"\nInvestimento: "+brl(r.campaign.budget_cents)+"\nPublicação: "+new Date(r.campaign.scheduled_at).toLocaleString("pt-BR",{timeZone:"America/Sao_Paulo"})+(r.potentialAudience?"\nAlcance potencial: "+r.potentialAudience.toLocaleString("pt-BR"):"")+(r.payment?.unused_refund_cents?"\nSaldo para devolução: "+brl(r.payment.unused_refund_cents):"")+(elapsed&&!["COMPLETED","REFUNDED","REFUND_REVIEW","SCHEDULED"].includes(r.campaign.status)?"\nO horário da campanha já passou.":"")+"\n\nQuer editar algo?",[opt("Editar anúncio","MB_AD_EDIT"),...(!elapsed&&!["PAID","EXPIRED","LATE_PAYMENT_REFUND_REQUIRED","REFUNDED"].includes(r.payment?.status??"")&&!["EXPIRED","REFUND_REVIEW","REFUNDED","CANCELLED"].includes(r.campaign.status)?[opt("Ver Pix","MB_PIX")]:[]),...(!elapsed&&r.payment?.status==="PENDING"&&r.payment.local_demo?[opt("Simular pagamento","MB_SIM_PAY")]:[]),opt("Ver anúncio","MB_AD_VIEW"),opt("Atualizar","MB_STATUS")]);}
@@ -321,19 +335,16 @@ export class SelfAssistant{
   }
  };
  try{
-  // A new account sees the provider disclosure before any message is sent
-  // to an external model. Choosing either AI profile is affirmative opt-in.
+  // Disclose AI before sending content to a model. A subsequent request
+  // to use the disclosed assistant opts in; explicit opt-out stays available.
   if(conversational&&!preference&&!ctx.llmNotice){
-   ctx.llmNotice=true;
-   return show("Oi! Sou o MarkBot. Posso te ajudar por conversa com IA. Para interpretar seus pedidos, os textos necessários são processados pelo provedor de IA configurado (Gemini ou DeepSeek). Não envie senhas, documentos ou chaves Pix ao assistente. Ao escolher um perfil abaixo, você autoriza esse atendimento. Também pode continuar sem IA.\n\nVocê deseja anunciar ou administrar grupos?",[opt("Anunciante (IA)","MB_ROLE_ADV"),opt("Administrador (IA)","MB_ROLE_ADMIN"),opt("Continuar sem IA","MB_AI_OFF")],false,s?.pending??null,s?.pending_code??null);
+   ctx.llmNotice=true;if(request&&rememberAgentInput(request))ctx.initialRequest=request;
+   return show("Oi! Sou o MarkBot, seu assistente de anúncios. Como posso te ajudar hoje?\n\nUso IA neste atendimento. Ao continuar, você autoriza esse uso (https://markbot-one.vercel.app/politica-de-privacidade). Se preferir, diga continuar sem IA.",[],false,s?.pending??null,s?.pending_code??null);
   }
   if(conversational&&!preference&&ctx.llmNotice&&!["mb_ai_off","desativar ia","modo deterministico","continuar sem ia"].includes(q)){
-   // Only an explicit profile choice or explicit consent enables external processing.
-   if(!["mb_role_adv","mb_role_admin","mb_ai_on","ativar ia","aceito","sou anunciante","anunciante","sou administrador","administrador","admin"].includes(q)){
-    return show("Para começar, escolha Anunciante (IA), Administrador (IA) ou Continuar sem IA.",[opt("Anunciante (IA)","MB_ROLE_ADV"),opt("Administrador (IA)","MB_ROLE_ADMIN"),opt("Continuar sem IA","MB_AI_OFF")],false,s?.pending??null,s?.pending_code??null);
-   }
+   if(!q||["sair","encerrar","parar","cancelar","nao aceito","nao autorizo","nao quero"].includes(q)){delete ctx.llmNotice;delete ctx.initialRequest;return show("Tudo bem. Quando quiser conversar, é só me chamar.",[],false,s?.pending??null,s?.pending_code??null);}
    await this.m.db.query("INSERT INTO ai_flow_preferences(admin_id,identity_hash,enabled) VALUES($1,$2,true) ON CONFLICT(admin_id,identity_hash) DO UPDATE SET enabled=true,updated_at=now()",[a.id,i]);
-   aiMode=true;delete ctx.llmNotice;
+   aiMode=true;delete ctx.llmNotice;if(ctx.initialRequest&&/^(?:sim|aceito|pode continuar|vamos la|ok)$/.test(q)){request=ctx.initialRequest;q=norm(request);}delete ctx.initialRequest;
   }
   let guidance:Awaited<ReturnType<typeof guideTurn>>=null;
   // Critical amounts are parsed locally only when the user explicitly requests
@@ -343,9 +354,9 @@ export class SelfAssistant{
    const cents=correction?parseReais(correction[2]):null;
    if(cents){d.budgetCents=cents;d.desiredAudience=null;d.pricingMode="BUDGET";delete d.resolvedSlot;return render("Atualizei o orçamento. Confira o novo valor antes de confirmar.");}
   }
-  const directCommand=/^(?:mb_|__|confirmar\b|markbot\b)|^(?:sair|encerrar|parar|menu|trocar perfil|voltar|cancelar|status|pix|simular pagamento|ativar ia|desativar ia|modo ia|modo deterministico|status ia|continuar manualmente|continuar sem ia|aprovar|recusar|pedir alteracoes|sou anunciante|anunciante|sou administrador|administrador|admin)$/i;
+  const directCommand=/^(?:mb_|__|confirmar\b|markbot\b)|^(?:sair|encerrar|parar|menu|trocar perfil|voltar|cancelar|status|pix|simular pagamento|ativar ia|desativar ia|modo ia|modo deterministico|status ia|continuar manualmente|continuar sem ia|aprovar|recusar|pedir alteracoes|sou anunciante|anunciante(?: \(ia\))?|sou administrador|administrador(?: \(ia\))?|admin)$/i;
   if(conversational&&aiMode&&!mapped&&!fromReaction&&!isOk&&!(step==="REVIEW"&&creativeOk)&&!directCommand.test(q)&&!["PIX_KEY","CARD_LINK","CARD_LABEL","CARD_EDIT_LINK","CARD_EDIT_LABEL"].includes(step)&&request.length&&rememberAgentInput(request)&&!/^copiar:/i.test(request)){
-   guidance=await guideTurn(this.provider,request,role,step,d??{},choices.map(c=>c.label));
+   guidance=await guideTurn(this.provider,request,role,step,d??{},choices.map(c=>c.label),ctx.agentHistory??[],this.m.now(),(d?.media??[]).map(m=>m.kind));
    if(!await this.enabled(a,i)||this.c.selfIdentity(a)!==i)return;
    const answer=guidance?.reply&&!/MB_|confirmar [a-f0-9]{8}|https?:\/\/|R\$\s*\d|\b(?:configurei|aprovei|paguei|publiquei|criei a campanha|pagamento confirmado)\b/i.test(guidance.reply)?guidance.reply:"";
    const explicitEdit=/\b(?:mude|troque|altere|corrija|ajuste|prefiro|alterar|editar|aumente|reduza)\b/.test(q);
@@ -356,7 +367,8 @@ export class SelfAssistant{
     // An informational turn does not alter a draft, confirmation or payment.
     return show(answer||(pendingQuestion?"Seu pedido continua aguardando confirmação. Nenhuma operação foi executada.":"Posso mostrar as opções e ajudar a escolher. Conte o que você pretende fazer."),choices.filter(c=>!c.id.startsWith("MB_BACK_")),!!choices.find(c=>c.id.startsWith("MB_BACK_")),s?.pending??null,s?.pending_code??null);
    }
-   if(!guidance)return show("Não consegui acessar a IA agora. Seus dados continuam salvos. Pode repetir a mensagem em instantes ou usar uma opção abaixo.",choices.filter(c=>!c.id.startsWith("MB_BACK_")),!!choices.find(c=>c.id.startsWith("MB_BACK_")),s?.pending??null,s?.pending_code??null);
+   if(!guidance){if(rememberAgentInput(request))ctx.retryRequest=request;return show("Estou com dificuldade para responder agora. Seus dados continuam salvos. Quando quiser, diga tentar novamente que retomo seu último pedido.",choices.filter(c=>!c.id.startsWith("MB_BACK_")),!!choices.find(c=>c.id.startsWith("MB_BACK_")),s?.pending??null,s?.pending_code??null);}
+   delete ctx.retryRequest;
    // A model must never describe an operation as completed before the
    // authoritative read/write. The server's next question is the source of truth.
    conversationalReply="";
@@ -450,7 +462,7 @@ export class SelfAssistant{
     }
     const acceptsInstagram=step==="AGENT"&&ctx.purchaseViaInstagramOffered&&ctx.instagramLink&&(creativeOk||/^(?:pode(?: usar)?|use|utilize|quero usar|vamos usar) (?:o |nosso |proprio )?instagram(?: mesmo)?[.!]?$/.test(q));
     if(acceptsInstagram&&!d.ctaCopyCode){d.link=ctx.instagramLink;ctx.purchaseDraftLink=d.link;delete ctx.purchaseViaInstagramOffered;}
-    const turn=q==="__agent_media"||acceptsInstagram&&d.text?null:await campaignTurn(this.provider,request,history,d,this.m.now(),(d.media??[]).map(m=>m.kind),{lastQuestion:ctx.agentQuestion,instagramLink:ctx.instagramLink,purchaseViaInstagramOffered:!!ctx.purchaseViaInstagramOffered});
+    const turn=q==="__agent_media"||acceptsInstagram&&d.text?null:await campaignTurn(this.provider,request,history,d,this.m.now(),(d.media??[]).map(m=>m.kind),{lastQuestion:ctx.agentQuestion,instagramLink:ctx.instagramLink,purchaseViaInstagramOffered:!!ctx.purchaseViaInstagramOffered},guidance?.campaignPatch??undefined);
     if(!await this.enabled(a,i)||this.c.selfIdentity(a)!==i)return;
     if(rememberAgentInput(request))ctx.agentHistory=[...history,request].slice(-12);
     if(turn){
@@ -507,8 +519,8 @@ export class SelfAssistant{
   }
   if(["sair","encerrar","parar"].includes(q)){await this.m.db.query("DELETE FROM ai_self_sessions WHERE admin_id=$1 AND identity_hash=$2",[a.id,i]);return void await this.reply(a,i,"Conversa encerrada.");}
   if(!q||q==="menu"||q==="trocar perfil"){if(ctx.editSource)d=null;role=null;step="ROOT";ctx={};return render();}
-  if(q==="mb_role_adv"||/^(?:sou |eu sou )?anunciante$/.test(q)){if(ctx.editSource)d=null;role="ADVERTISER";step="ADV";ctx={};return render();}
-  if(q==="mb_role_admin"||/^(?:sou |eu sou )?(?:admin|administrador(?: de grupos?)?)$/.test(q)){if(ctx.editSource)d=null;role="ADMIN";step="ADMIN";ctx={};return render();}
+  if(q==="mb_role_adv"||/^(?:sou |eu sou )?anunciante(?: \(ia\))?$/.test(q)){if(ctx.editSource)d=null;role="ADVERTISER";step="ADV";ctx={};return render();}
+  if(q==="mb_role_admin"||/^(?:sou |eu sou )?(?:admin|administrador(?: de grupos?)?)(?: \(ia\))?$/.test(q)){if(ctx.editSource)d=null;role="ADMIN";step="ADMIN";ctx={};return render();}
   if(q==="mb_cancel"||q==="cancelar"){if(ctx.editSource){d=null;ctx={};step="CAMPAIGN";return render("Edição cancelada.");}d=null;ctx={};step=role==="ADMIN"?"ADMIN":"ADV";return render("Rascunho cancelado.");}
   if(q.startsWith("mb_back_")||["voltar","volta","retornar","anterior"].includes(q)||q==="0"&&!literalZero){
    const back:Record<string,string>={ADV:"ROOT",ADMIN:"ROOT",FORMATS:"ADV",RESUME:"ADV",AGENT:"FORMATS",TEXT:"FORMATS",CARD_COUNT:"FORMATS",CARD_TEXT:"CARD_COUNT",CARD_MEDIA:"CARD_TEXT",CARD_LINK:"CARD_MEDIA",CARD_LABEL:"CARD_LINK",CARD_LABEL_INDEX:"EDIT",CARD_EDIT_LABEL:"CARD_LABEL_INDEX",CARD_LINK_INDEX:"EDIT",CARD_EDIT_LINK:"CARD_LINK_INDEX",CARD_EDIT_INDEX:"EDIT",CARD_EDIT_TEXT:"CARD_EDIT_INDEX",MEDIA:"TEXT",REPLACE:"REVIEW",LINK:"MEDIA",ACTIONS:"TEXT",REVIEW:"FORMATS",EDIT:"REVIEW",EDIT_MEDIA:"EDIT",REMOVE:"EDIT_MEDIA",REPLACE_INDEX:"EDIT_MEDIA",CARD_TEXTS:"EDIT",CTA_LABEL:"EDIT",CATEGORY:"REVIEW",DATE:"CATEGORY",TIME:"DATE",PRICE:"GEO",BUDGET:"PRICE",PREF:"PRICE",GEO:"TIME",REACH:"PRICE",TARGET:"PREF",FINAL:"PRICE",FINAL_EDIT:"PRICE",ADS:"ADV",CAMPAIGN:"ADS",DATA:"ADV",GROUPS:"ADMIN",GROUP:"GROUPS",GROUP_CONFIRM:"GROUP",ENROLL_CATEGORY:"GROUP",ENROLL_GEO:"ENROLL_CATEGORY",ENROLL_DAYS:"ENROLL_GEO",ENROLL_HOURS:"ENROLL_DAYS",ENROLL_APPROVAL:"ENROLL_HOURS",PIX_KEY:ctx.group?"ENROLL_APPROVAL":"BALANCE",ENROLL_CONFIRM:"PIX_KEY",INVENTORY:"ADMIN",INV_DETAIL:"INVENTORY",RULES:"INV_DETAIL",RULE_HOURS:"RULES",RULE_DAYS:"RULES",RULE_LIMIT:"RULES",RULE_MIN:"RULES",RULE_CONFIRM:"RULES",PAUSE_CONFIRM:"INV_DETAIL",OFFERS:"ADMIN",OFFER_DETAIL:"OFFERS",OFFER_CONFIRM:"OFFER_DETAIL",BALANCE:"ADMIN"};
@@ -576,7 +588,7 @@ export class SelfAssistant{
   if(step==="ADS"&&/^mb_cam_\d+$/.test(q)){active=ctx.rows?.[Number(q.slice(7))]?.id??null;step="CAMPAIGN";if(ctx.agentOperation==="EDIT_AD"){q="mb_ad_edit";return render("Use Editar anúncio para alterar o anúncio selecionado.");}ctx.showStored=true;return render();}
   if(!d){step="ADV";return render("Escolha uma opção.");}
   if(step==="FORMATS"){
-   if(q==="mb_examples"||q==="modelos"){if(typeof this.c.previewModels==="function")await this.c.previewModels(a,i,"Conheça nossos produtos e serviços!",()=>this.enabled(a,i));return render();}
+   if(q==="mb_examples"||q==="modelos"||q==="ver exemplos"){if(typeof this.c.previewModels==="function")await this.c.previewModels(a,i,"Conheça nossos produtos e serviços!",()=>this.enabled(a,i));return render();}
    const f=formatFromRequest(request);if(!f)return render("Escolha um formato.");
    if(d.adFormat!==f){d.media=[];d.actions=undefined;d.cardTexts=undefined;d.cardLinks=undefined;d.cardLabels=undefined;delete ctx.cardLabelsRequired;delete ctx.formatLocked;delete d.link;delete d.ctaCopyCode;d.carouselCount=undefined;d.cardCursor=undefined;delete d.previewKey;delete d.approvedCreativeKey;if(f==="CAROUSEL"){d.text="";d.title="";}delete d.replaceIndex;}
    d.adFormat=f;step=nextCreative();return render();

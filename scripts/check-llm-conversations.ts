@@ -31,7 +31,7 @@ async function persona(name:string,groups:any[]=[]){
 }
 async function advertiser(){
  const f=await persona("Padaria");
- await f.send("markbot");await f.send("Anunciante (IA)");
+ await f.send("markbot");assert.ok(f.out.at(-1)?.includes("Como posso te ajudar hoje?"));assert.ok(!f.out.at(-1)?.includes("1️⃣"));await f.send("Sou anunciante");
  await f.send("Estou em dúvida, pode explicar a diferença entre botão e lista e mostrar exemplos?");
  assert.equal((await f.state()).draft,null);
  const s=await f.send("Quero criar anúncio de pão fresco da minha padaria. Invisto R$ 150, dia "+day+" às 9h, em Gravataí RS, categoria alimentação. Quero formato texto, com a frase Pão fresco todos os dias!");
@@ -50,7 +50,7 @@ async function advertiser(){
 }
 async function coupon(){
  const f=await persona("Loja");
- await f.send("markbot");await f.send("Anunciante (IA)");
+ await f.send("markbot");await f.send("Sou anunciante");
  await f.send("Criar anúncio");
  const first=await f.send("Quero investir R$ 200 e divulgar dia "+day+" às 18h em Porto Alegre, mas ainda não escolhi o formato.");
  assert.equal(first.draft.budgetCents,20000);assert.equal(first.draft.localTime,"18:00");
@@ -67,7 +67,7 @@ async function coupon(){
 async function admin(){
  const group={key:"fixture-comercio",id:"fixture@g.us",name:"Comércio Centro",members:250,kind:"GROUP",selected:true};
  const f=await persona("Administrador",[group]);
- await f.send("markbot");await f.send("Administrador (IA)");
+ await f.send("markbot");await f.send("Sou administrador");
  await f.send("Como ganho dinheiro com os meus grupos?");
  assert.equal((await f.state()).flow_role,"ADMIN");
  const s=await f.send("Quero configurar o grupo Comércio Centro: categoria comércio, em Gravataí RS, segunda a sexta, das 8h às 20h.");
@@ -80,7 +80,9 @@ async function admin(){
  return {scenario:"administrador: orientação, configuração fora de ordem e propostas",passed:true};
 }
 try{
- const results=await Promise.allSettled([advertiser(),coupon(),admin()]);
+ // Sequential acceptance separates provider reliability from the isolated
+ // concurrency/429 stress tests in gemini-quota.test.ts.
+ const results=[];for(const run of [advertiser,coupon,admin])results.push((await Promise.allSettled([run()]))[0]);
  const records=results.map((r,i)=>r.status==="fulfilled"?r.value:{scenario:["anunciante","cupom","administrador"][i],passed:false,error:String(r.reason?.message??r.reason).slice(0,250)});
  const sorted=latencies.sort((a,b)=>a-b);
  console.log("LIVE_LLM_REPORT",JSON.stringify({records,calls,failures,p50:sorted[Math.floor(sorted.length/2)]??0,p95:sorted[Math.ceil(sorted.length*.95)-1]??0}));
