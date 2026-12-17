@@ -221,6 +221,8 @@ export class ConnectionService {
   }catch(e){logger.warn({error:e instanceof Error?e.name:"UNKNOWN"},"Preview image transport failed");return this.sendSelf(a,identity,body);}
  }
  async previewReadable(a:Actor,identity:string,kind:AdFormat,text:string,link:string|undefined,assets:{kind:"IMAGE"|"VIDEO";bytes:Buffer;mime:string}[],label?:string,options?:{actions?:string[];cardTexts?:string[];cardLinks?:string[];cardLabels?:string[];ctaLabel?:string;ctaCopyCode?:string;mixedButtons?:AdButton[]}){
+  const target=await this.conversationTarget(a,identity).catch(()=>null);
+  if(target&&this.officialSockets.has(target.socket))return this.previewCreative(a,identity,kind,text,link,assets,label,options);
   const title="*"+(label||"Prévia do anúncio")+"*";
   const buttons=options?.mixedButtons?.map(b=>b.type==="REPLY"?"[ "+b.label+" ] · Resposta rápida":b.type==="URL"?"[ "+b.label+" ] · Link\n"+b.url:"[ "+b.label+" ] · Copiar\n"+b.code)??(kind==="BUTTONS"||kind==="LIST"?(options?.actions??previewActions(kind)).map(x=>"[ "+x+" ]"):kind==="CTA"?[options?.ctaCopyCode?"[ "+(options.ctaLabel??"Copiar código")+" ] · Copiar\n"+options.ctaCopyCode:"[ "+(options?.ctaLabel??"Abrir site")+" ] · Link\n"+(link??"A definir")]:[]);
   const body=[title,text,...buttons,buttons.length?"Representação dos botões; a prévia interativa fica no painel quando o anúncio é criado.":""].filter(Boolean).join("\n\n");

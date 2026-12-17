@@ -4,7 +4,7 @@ export const norm=(s:string)=>s.normalize("NFD").replace(/[\u0300-\u036f]/g,"").
 export const categoryOptions=categories.map((id,n)=>({id,label:["Alimentação","Comércio","Educação","Tecnologia","Empregos","Esportes","Eventos","Serviços","Imóveis","Veículos"][n]}));
 export function categoryInput(raw:string){const s=norm(raw);return categoryOptions.find(c=>norm(c.label)===s||norm(c.id)===s)?.id??null}
 export function dateInput(raw:string,now:number,allowPast=false):{date:string;endDate?:string}|null{
- const s=norm(raw),today=new Intl.DateTimeFormat("en-CA",{timeZone:"America/Sao_Paulo",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(now));
+ const s=norm(raw).replace(/^hoje,? dia\s+/,""),today=new Intl.DateTimeFormat("en-CA",{timeZone:"America/Sao_Paulo",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(now));
  const base=Date.parse(today+"T00:00:00Z"),relative=(n:number)=>new Date(base+n*86400000).toISOString().slice(0,10);
  if(s==="hoje")return {date:today};if(s==="amanha")return {date:relative(1)};
  const rel=/^daqui a (\d{1,2}) dias?$/.exec(s);if(rel)return {date:relative(Number(rel[1]))};
@@ -15,7 +15,8 @@ export function dateInput(raw:string,now:number,allowPast=false):{date:string;en
  return {date,...(end!==date?{endDate:end}:{})};
 }
 export function timeInput(raw:string):{localTime:string;window:ScheduleWindow}|null{
- const s=norm(raw).replace(/^das?\s+|^entre\s+/,"");
+ const s=norm(raw).replace(/^entre\s+/,"").replace(/^(?:das?|as)\s+/,"").replace(/\be as\s+/g,"e ");
+ if(["qualquer horario","qualquer hora","qualquer","tanto faz","sem preferencia"].includes(s))return {localTime:"00:00",window:{endTime:"23:59"}};
  const range=s.split(/\s*(?:\s(?:a|as|ate|e)\s|[-–])\s*/);const parts=range.length>1?range:s.split(/\s*(?:,|\s+ou\s+)\s*/);
  function clock(v:string){const m=/^(\d{1,2})(?:[:h](\d{2}))?h?$/.exec(v.trim());if(!m||+m[1]>23||+(m[2]??0)>59)return null;return m[1].padStart(2,"0")+":"+(m[2]??"00")}
  const times=parts.map(clock);if(!times.length||times.length>24||times.some(x=>!x))return null;const ts=times as string[];
