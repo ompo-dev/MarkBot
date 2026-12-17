@@ -14,7 +14,7 @@ export async function inventoryAvailability(m:Market){
 export class AiCheckout{
  constructor(private m:Market,private c:ConnectionService,private provider=new AbacateSandbox(m)){}
  configured(){return this.provider.configured()}
- private async allowed(a:Actor,i:string){return (typeof this.c.hasConnectedIdentity==="function"?this.c.hasConnectedIdentity(a,i):this.c.selfIdentity(a)===i)&&!!await one(this.m.db,"SELECT 1 FROM self_chat_consent s JOIN users u ON u.id=s.admin_id WHERE s.admin_id=$1 AND s.identity_hash=$2 AND s.enabled AND u.active AND u.role='ADMIN'",[a.id,i])}
+ private async allowed(a:Actor,i:string){return (typeof this.c.hasConnectedIdentity==="function"?this.c.hasConnectedIdentity(a,i):this.c.selfIdentity(a)===i)&&(!this.c.officialConversationChannel||await this.c.conversationReady(a,i))&&!!await one(this.m.db,"SELECT 1 FROM self_chat_consent s JOIN users u ON u.id=s.admin_id WHERE s.admin_id=$1 AND s.identity_hash=$2 AND s.enabled AND u.active AND u.role='ADMIN'",[a.id,i])}
  async deliver(a:Actor,i:string,cid:string,resend=false){
   this.m.dev();requireThat(await this.allowed(a,i),"AI_CONSENT_REVOKED");
   const row=await one(this.m.db,"SELECT x.*,c.title,c.geo,c.scheduled_at,c.advertiser_id,c.mode,c.status,EXISTS(SELECT 1 FROM outbox o JOIN creatives v ON v.id=o.id WHERE v.campaign_id=c.id AND o.kind='WEB_CAMPAIGN_PREVIEW') AS web_checkout FROM ai_checkout_intents x JOIN campaigns c ON c.id=x.campaign_id JOIN ai_advertiser_profiles p ON p.advertiser_id=c.advertiser_id AND p.admin_id=x.admin_id WHERE x.campaign_id=$1 AND x.admin_id=$2 AND x.identity_hash=$3",[cid,a.id,i]);

@@ -20,7 +20,7 @@ export const terms:LegalDocument={
   ],links:[whatsappTerms]},
   {id:"anunciantes",title:"Campanhas de anunciantes",paragraphs:[
    "O anunciante é responsável pelo criativo, pelos links, pela veracidade da oferta, pelo atendimento às pessoas interessadas e pelas permissões para usar textos, imagens, sons, marcas e demais materiais.",
-   "Ao criar um anúncio, você pode conferir a prévia no painel. Com o envio autorizado, o MarkBot manda uma cópia ao chat «Mensagem para você mesmo» do WhatsApp vinculado. A etapa de aprovação do criativo e a solicitação de Pix de teste acontecem depois, mediante confirmação.",
+   "Ao criar um anúncio, você pode conferir a prévia no painel ou na conversa com o número oficial do MarkBot (+55 51 2185-0797). Vincule sua conta para criar, editar, confirmar campanhas e receber propostas. Não é necessário um comando de entrada ou saída para conversar. A aprovação do criativo e a solicitação de Pix de teste exigem confirmação.",
    "O preço de referência por mil pessoas pode aumentar com a especificidade da segmentação. Estimativas também dependem das condições de horário, disponibilidade e alcance potencial. Uma proposta de distribuição depende de inventário compatível e da autorização aplicável. Alcance potencial soma membros das alocações e pode contar uma pessoa mais de uma vez. O MarkBot não garante visualizações, cliques, conversões ou vendas."
   ]},
   {id:"administradores",title:"Grupos e comunidades",paragraphs:[
@@ -80,7 +80,7 @@ export const privacy:LegalDocument={
    "Usamos informações de campanha para estimar preço e compatibilidade com inventário, horários e regras dos grupos. Você pode pedir esclarecimentos sobre os critérios e solicitar a revisão de decisões automatizadas que afetem seus interesses, quando aplicável."
   ],links:[lgpd]},
   {id:"whatsapp",title:"Pareamento, mensagens e dados de membros",paragraphs:[
-   "O pareamento associa a conta do WhatsApp ao painel mediante autorização. Quando você cria um anúncio e autoriza o envio, usamos a conexão vinculada para entregar a prévia à sua própria conversa. Comandos e anexos enviados deliberadamente ao MarkBot podem ser tratados para responder e executar a função solicitada.",
+   "O pareamento associa a conta do WhatsApp ao painel mediante autorização. O número oficial do MarkBot recebe mensagens, envia prévias, propostas e confirmações; a identidade verificada do remetente determina a conta autorizada. A conexão pessoal vinculada permite consultar os grupos administrados e, quando o recurso estiver disponível, publicar somente nos espaços selecionados e autorizados. Não utilizamos o número oficial para publicar em grupos de clientes.",
    "Administradores devem respeitar a privacidade dos membros e informar as regras de publicidade de seus grupos. A venda de listas de contatos de membros é proibida. Distribuição e relatórios do anunciante usam dados agregados.",
    "Você pode desligar a integração no painel ou remover o dispositivo em «Dispositivos conectados» no WhatsApp. A desvinculação é diferente de um pedido de exclusão do histórico e dos dados da conta."
   ],links:[whatsappTerms]},

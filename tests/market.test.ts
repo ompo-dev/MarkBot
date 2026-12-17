@@ -134,6 +134,21 @@ async function deterministicFixture(name:string,extra:Record<string,unknown>={},
  const state=()=>one(db,"SELECT * FROM ai_self_sessions WHERE admin_id=$1",[a.id]);
  return {a,identity,ai,out,previews,native,send,state};
 }
+test("official channel opens and resumes an ordinary conversation without invocation or exit",async()=>{
+ const previous=process.env.MARKBOT_CONVERSATION_MODE;process.env.MARKBOT_CONVERSATION_MODE="llm";
+ let calls=0;
+ const f=await deterministicFixture("Official direct chat",{officialConversationChannel:true},{generate:async()=>{calls++;throw Error("unnecessary model call");}});
+ try{
+  await f.send("Oi");expect(f.out.at(-1)).toContain("Como posso te ajudar hoje?");
+  await f.send("Quero criar um anúncio");expect((await f.state()).flow_step).toBe("FORMATS");
+  expect(f.out.at(-1)).toContain("Me conte o que você quer divulgar");expect(calls).toBe(0);
+  expect(f.native).toHaveLength(0);
+  await db.query("DELETE FROM ai_self_sessions WHERE admin_id=$1",[f.a.id]);
+  await f.send("Boa tarde");expect(f.out.at(-1)).toContain("Como posso te ajudar hoje?");
+  await f.send("Quero anunciar");expect((await f.state()).flow_step).toBe("FORMATS");
+  expect(calls).toBe(0);
+ }finally{if(previous===undefined)delete process.env.MARKBOT_CONVERSATION_MODE;else process.env.MARKBOT_CONVERSATION_MODE=previous;}
+});
 test("optional Gemini layer interprets fields and drafts creative, preserving deterministic payment confirmation",async()=>{
  const calls:any[]=[];
  const f=await deterministicFixture("Hybrid flow",{}, {generate:async(system:string,input:any)=>{

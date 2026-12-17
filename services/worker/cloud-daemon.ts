@@ -38,6 +38,7 @@ await db.query("SELECT 1 FROM cloud_connector_sessions LIMIT 1");
 const memo=new InventoryMemo(url),market=new Market(db,undefined,undefined,memo);
 const storage=new PostgresSessionStorage(db,storageKey);
 const connector=new ConnectionService(new SessionStore("/tmp/markbot-connector",storage),undefined,()=>true,new DestinationStore(db));
+connector.officialConversationChannel=true;
 const lease=new WorkerLease(url),selfChat=new SelfChat(market,connector),reads=new ReadSide(db),jobs=new Jobs(db,url);
 // The media vault is not deployed yet. Do not download or persist attachments
 // on the daemon's disposable filesystem.
@@ -49,7 +50,15 @@ const officialAssistant=new OfficialAssistant(
  async peer=>{await distributed.take("official:peer:"+peer,0.15,4);await distributed.take("official:global",0.25,5);},
  async owner=>!!(await all(db,"SELECT id FROM users WHERE id=$1 AND active=true AND role='ADMIN'",[owner])).length
 );
-connector.onOfficialMessage=input=>officialAssistant.receive(input);
+connector.onOfficialMessage=async input=>{
+ const {customer}=input;
+ if(customer){
+  try{await distributed.take("official:linked:"+customer.actor.id+":"+customer.identity,0.5,6);}catch{await input.reply("Estou recebendo muitas mensagens. Pode tentar de novo em instantes?");return;}
+  if(await selfChat.receiveOfficial(customer.actor,customer.identity,input.eventId,input.text,input.quoted))return;
+  await input.reply("Para continuar com sua conta, abra https://markbot-one.vercel.app e confirme a vinculação e a autorização do atendimento.");return;
+ }
+ await officialAssistant.receive(input);
+};
 const app=buildApp(market,connector,lease,selfChat,reads,jobs,new RequestSecurity(true),distributed);
 const pairing=new CloudPairing(db,connector,r=>app.handle(r),(scope,rate,burst)=>distributed.take(scope,rate,burst));
 const handleRpc=async(request:Request)=>{

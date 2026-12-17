@@ -58,7 +58,8 @@ export class ConnectionService {
  }
  onSelfCommand?: (actor:Actor,identity:string,eventId:string,command:string)=>Promise<void>;
  onSelfAI?: (actor:Actor,identity:string,eventId:string,command:string,quoted?:string)=>Promise<void>;
- onOfficialMessage?: (input:{owner:Actor;peer:string;eventId:string;text:string;reply:(message:string|AnyMessageContent)=>Promise<string>})=>Promise<void>;
+ onOfficialMessage?: (input:{owner:Actor;peer:string;eventId:string;text:string;quoted?:string;customer?:{actor:Actor;identity:string};reply:(message:string|AnyMessageContent)=>Promise<string>})=>Promise<void>;
+ officialConversationChannel=false;
  private officialSockets=new WeakSet<WASocket>();
  private async officialSocket(s:Session,socket:WASocket,actor:Actor){
   if(process.env.MARKBOT_OFFICIAL_CHAT_ENABLED==="false"||!this.current(s)||s.socket!==socket||s.status!=="CONNECTED")return false;
@@ -66,6 +67,41 @@ export class ConnectionService {
   try{if(await this.ownContactPhone(actor,s.id)!==MARKBOT_OFFICIAL_PHONE)return false;}catch{return false;}
   this.officialSockets.add(socket);return true;
  }
+ private actorFor(s:Session):Actor{return {id:s.owner,role:"ADMIN",name:"Administrador"};}
+ private async officialConnection(){
+  for(const s of this.allSessions())if(s.socket&&await this.officialSocket(s,s.socket,this.actorFor(s)))return {session:s,socket:s.socket};
+  return null;
+ }
+ private async phoneFor(s:Session){
+  try{return await this.ownContactPhone(this.actorFor(s),s.id);}catch{return null;}
+ }
+ private async customerForPeer(official:WASocket,peer:string){
+  // Resolve a LID via the official socket's authenticated mapping. Never
+  // identify a customer by an arbitrary number written in message text.
+  let phone=verifiedBrazilPhone(peer);
+  if(!phone&&peer.endsWith("@lid"))try{phone=verifiedBrazilPhone((await Promise.race([official.signalRepository?.lidMapping?.getPNForLID(peer),new Promise<null>(r=>setTimeout(()=>r(null),1800))]))??undefined);}catch{}
+  if(!phone||phone===MARKBOT_OFFICIAL_PHONE)return undefined;
+  const matches:{actor:Actor;identity:string}[]=[];
+  for(const s of this.allSessions()){
+   if(s.status!=="CONNECTED"||!s.socket)continue;
+   const identity=this.selfJid(s);if(identity&&await this.phoneFor(s)===phone&&s.status==="CONNECTED"&&this.current(s))matches.push({actor:this.actorFor(s),identity:hash(identity)});
+  }
+  return matches.length===1?matches[0]:undefined;
+ }
+ private async conversationTarget(a:Actor,identity:string){
+  this.admin(a);const s=this.byIdentity(a.id,identity),personal=s?.socket;
+  requireThat(s&&personal,"SELF_CHAT_NOT_CONNECTED");
+  if(!this.officialConversationChannel)return {socket:personal,jid:this.selfJid(s)!};
+  const phone=await this.phoneFor(s),official=await this.officialConnection();
+  requireThat(phone&&phone!==MARKBOT_OFFICIAL_PHONE&&official&&this.current(s)&&s.socket===personal&&s.status==="CONNECTED","OFFICIAL_CHAT_NOT_CONNECTED");
+  const jid=phone+"@s.whatsapp.net";
+  const customer=await this.customerForPeer(official.socket,jid);
+  requireThat(customer?.actor.id===a.id&&customer.identity===identity,"OFFICIAL_CUSTOMER_NOT_VERIFIED");
+  requireThat(await this.officialSocket(official.session,official.socket,this.actorFor(official.session)),"OFFICIAL_CHAT_NOT_CONNECTED");
+  return {socket:official.socket,jid};
+ }
+ async conversationReady(a:Actor,identity:string){try{await this.conversationTarget(a,identity);return true;}catch{return false;}}
+ async groupsForIdentity(a:Actor,identity:string){const s=this.byIdentity(a.id,identity);requireThat(s,"NOT_CONNECTED");return this.groups(a,s.id);}
  onSelfMedia?: (actor:Actor,identity:string,eventId:string,kind:"IMAGE"|"VIDEO",load:()=>Promise<File>)=>Promise<void>;
  onSelfMediaBatch?: (actor:Actor,identity:string,items:MediaItem[])=>Promise<void>;
  onSelfReaction?: (actor:Actor,identity:string,eventId:string,target:string,reaction:string)=>Promise<void>;
@@ -111,10 +147,17 @@ export class ConnectionService {
  }
  identityHash(a:Actor,connectionId?:string){this.admin(a);const s=this.pick(a.id,connectionId);const jid=this.selfJid(s);return s?.lastIdentity??(jid?hash(jid):null)}
  connectedAdmins():Actor[]{const seen=new Set<string>(),out:Actor[]=[];for(const s of this.allSessions())if(s.status==="CONNECTED"&&this.selfJid(s)&&!seen.has(s.owner)){seen.add(s.owner);out.push({id:s.owner,role:"ADMIN",name:"Administrador"})}return out}
- async sendSelf(a:Actor,identity:string,message:string|AnyMessageContent){this.admin(a);const s=this.byIdentity(a.id,identity);requireThat(s?.status==="CONNECTED"&&s.socket,"SELF_CHAT_NOT_CONNECTED");const jid=this.selfJid(s);requireThat(jid,"SELF_CHAT_NOT_AVAILABLE");const messageId=generateMessageIDV2(s.socket.user?.id);this.rememberOutgoing(messageId);const sent=await s.socket.sendMessage(jid,typeof message==="string"?{text:message,linkPreview:null}:message,{messageId});requireThat(sent?.key.id,"SELF_CHAT_SEND_UNCERTAIN");this.rememberOutgoing(sent.key.id);return sent.key.id}
- async revokeSelf(a:Actor,identity:string,transportId:string){this.admin(a);const s=this.byIdentity(a.id,identity);requireThat(s?.status==="CONNECTED"&&s.socket,"SELF_CHAT_NOT_CONNECTED");const jid=this.selfJid(s);requireThat(jid&&transportId,"SELF_CHAT_NOT_AVAILABLE");const result=await s.socket.sendMessage(jid,{delete:{remoteJid:jid,fromMe:true,id:transportId}});requireThat(result?.key.id,"SELF_CHAT_REVOKE_UNCERTAIN");this.rememberOutgoing(result.key.id);return {submitted:true};}
- async sendRichSelf(a:Actor,identity:string,content:proto.IMessage){this.admin(a);const s=this.byIdentity(a.id,identity);requireThat(this.enabled()&&s?.status==="CONNECTED"&&s.socket,"SELF_CHAT_NOT_CONNECTED");const socket=s.socket,jid=this.selfJid(s)!;const message=generateWAMessageFromContent(jid,content,{userJid:jid});requireThat(message.key.id&&message.message,"RICH_PREPARATION_FAILED");this.rememberOutgoing(message.key.id);const additionalNodes=nativeRelayNodes(content);await socket.relayMessage(jid,message.message,{messageId:message.key.id,...(additionalNodes.length?{additionalNodes}:{})});return message.key.id}
+ async sendSelf(a:Actor,identity:string,message:string|AnyMessageContent){const {socket,jid}=await this.conversationTarget(a,identity);const messageId=generateMessageIDV2(socket.user?.id);this.rememberOutgoing(messageId);const sent=await socket.sendMessage(jid,typeof message==="string"?{text:message,linkPreview:null}:message,{messageId});requireThat(sent?.key.id,"SELF_CHAT_SEND_UNCERTAIN");this.rememberOutgoing(sent.key.id);return sent.key.id}
+ async revokeSelf(a:Actor,identity:string,transportId:string){const {socket,jid}=await this.conversationTarget(a,identity);requireThat(transportId,"SELF_CHAT_NOT_AVAILABLE");const result=await socket.sendMessage(jid,{delete:{remoteJid:jid,fromMe:true,id:transportId}});requireThat(result?.key.id,"SELF_CHAT_REVOKE_UNCERTAIN");this.rememberOutgoing(result.key.id);return {submitted:true};}
+ async sendRichSelf(a:Actor,identity:string,content:proto.IMessage){requireThat(this.enabled(),"SELF_CHAT_NOT_CONNECTED");const {socket,jid}=await this.conversationTarget(a,identity);const message=generateWAMessageFromContent(jid,content,{userJid:socket.user?.id??jid});requireThat(message.key.id&&message.message,"RICH_PREPARATION_FAILED");this.rememberOutgoing(message.key.id);const additionalNodes=nativeRelayNodes(content);await socket.relayMessage(jid,message.message,{messageId:message.key.id,...(additionalNodes.length?{additionalNodes}:{})});return message.key.id}
  async sendCopyImageSelf(a:Actor,identity:string,image:Buffer,text:string,code:string,label="Copiar Pix",allowed:()=>Promise<boolean>=async()=>true){
+  if(this.officialConversationChannel){
+   requireThat(await allowed(),"SELF_CHAT_NOT_CONNECTED");
+   const {socket}=await this.conversationTarget(a,identity);
+   const media=await prepareWAMessageMedia({image,mimetype:"image/png"},{upload:socket.waUploadToServer,mediaUploadTimeoutMs:15000});
+   requireThat(media.imageMessage&&await allowed(),"MEDIA_PREPARATION_FAILED");
+   return this.sendRichSelf(a,identity,nativeCopy(text,code,label,media.imageMessage));
+  }
   this.admin(a);const s=this.byIdentity(a.id,identity),socket=s?.socket;requireThat(this.enabled()&&s?.status==="CONNECTED"&&socket&&await allowed(),"SELF_CHAT_NOT_CONNECTED");
   const media=await prepareWAMessageMedia({image,mimetype:"image/png"},{upload:socket.waUploadToServer,mediaUploadTimeoutMs:15000});
   requireThat(media.imageMessage,"MEDIA_PREPARATION_FAILED");
@@ -287,7 +330,8 @@ export class ConnectionService {
         if(!await this.officialSocket(s,socket,actor))return;
         // The reply target is captured from this authenticated inbound event,
         // never supplied by an LLM or an external request.
-        await this.onOfficialMessage?.({owner:actor,peer,eventId:m.key.id!,text:input,reply:async message=>{
+        const customer=await this.customerForPeer(socket,peer);
+        await this.onOfficialMessage?.({owner:actor,peer,eventId:m.key.id!,text:input,quoted:m.message?.extendedTextMessage?.contextInfo?.stanzaId??undefined,customer,reply:async message=>{
          requireThat(await this.officialSocket(s,socket,actor),"OFFICIAL_CHAT_NOT_CONNECTED");
          const messageId=generateMessageIDV2(socket.user?.id);this.rememberOutgoing(messageId);
          const sent=await socket.sendMessage(peer,typeof message==="string"?{text:message,linkPreview:null}:message,{messageId});
@@ -296,6 +340,7 @@ export class ConnectionService {
        })().catch(()=>logger.warn({connectionId:s.id},"MarkBot official conversation failed"));
        continue;
      }
+     if(this.officialConversationChannel)continue;
      if(!m.key.id||!isFreshSelfMessage({...m.key,timestamp:m.messageTimestamp},aliases,Date.now(),this.outgoing)){
        if(m.key.fromMe&&isSelfAddress(aliases,m.key.remoteJid,m.key.remoteJidAlt))logger.warn({connectionId:s.id,echo:!!m.key.id&&this.outgoing.has(m.key.id),fresh:Math.abs(Date.now()-Number(m.messageTimestamp)*1000)<=120000},"WhatsApp self-chat event filtered");
        continue;
@@ -330,6 +375,7 @@ export class ConnectionService {
   for(const {key,update} of updates)if(key.fromMe&&key.id&&typeof update.status==="number"){if(aliases.has(jidNormalizedUser(key.remoteJid??undefined))&&this.onSelfReceipt)void this.onSelfReceipt(actor,identity,key.id,update.status).catch(()=>{});else if(key.remoteJid&&[...s.selected.values()].some(d=>d.id===key.remoteJid)&&this.onLabReceipt)void this.onLabReceipt(actor,identity,key.id,update.status).catch(()=>{});}
  });
  socket.ev.on("messages.reaction",updates=>{
+  if(this.officialConversationChannel)return;
   if(!this.current(s)||s.socket!==socket||s.status!=="CONNECTED"||!this.onSelfReaction)return;
   const actor:Actor={id:s.owner,role:"ADMIN",name:"Administrador"},identity=sessionIdentity();if(!identity)return;
   const aliases=new Set([this.selfJid(s),jidNormalizedUser(socket.user?.lid),jidNormalizedUser(socket.user?.phoneNumber)].filter(Boolean));

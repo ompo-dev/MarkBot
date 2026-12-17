@@ -14,6 +14,25 @@ import {Creative,type AdButton} from "../packages/domain";
 import {proto,type GroupMetadata} from "baileys";
 import {MediaAlbumBuffer,type MediaItem} from "../services/whatsapp-connector/media-album";
 const delay=()=>new Promise(r=>setTimeout(r,20));
+test("official socket replies to verified linked customers without using their personal socket",async()=>{
+ const root=await mkdtemp(join(tmpdir(),"markbot-official-routing-"));
+ const owner={id:randomUUID(),name:"Official",role:"ADMIN" as const},customer={...owner,id:randomUUID(),name:"Customer"},other={...owner,id:randomUUID()};
+ const phones=["555121850797","5551999990000","5551999991111"],sockets:any[]=[],sent:any[]=[],incoming:any[]=[];
+ const c=new ConnectionService(new SessionStore(root),()=>{const index=sockets.length;const socket={ev:new EventEmitter(),user:{id:phones[index]+"@s.whatsapp.net"},end(){},sendMessage:async(jid:string,content:any)=>{sent.push({index,jid,content});return {key:{id:randomUUID()}}}};sockets.push(socket);return socket as unknown as WASocket;},()=>true);
+ c.officialConversationChannel=true;
+ c.onOfficialMessage=async input=>{incoming.push(input);if(input.customer)await c.sendSelf(input.customer.actor,input.customer.identity,"Olá!");};
+ let personalCalls=0;c.onSelfAI=async()=>{personalCalls++;};
+ try{
+  for(const [index,a] of [owner,customer,other].entries()){await c.start(a,{consent:true});sockets[index].ev.emit("connection.update",{connection:"open"});await until(()=>c.status(a).status==="CONNECTED");}
+  const emit=(index:number,peer:string,fromMe=false)=>sockets[index].ev.emit("messages.upsert",{type:"notify",messages:[{key:{id:randomUUID(),remoteJid:peer,fromMe},messageTimestamp:Math.floor(Date.now()/1000),message:{conversation:"Quero anunciar"}}]});
+  emit(0,phones[1]+"@s.whatsapp.net");await until(()=>sent.length===1);
+  expect(incoming[0].customer.actor.id).toBe(customer.id);expect(sent[0].index).toBe(0);expect(sent[0].jid).toBe(phones[1]+"@s.whatsapp.net");
+  emit(1,phones[1]+"@s.whatsapp.net",true);emit(1,phones[2]+"@s.whatsapp.net");await delay();
+  expect(personalCalls).toBe(0);expect(incoming).toHaveLength(1);
+  await expect(c.sendSelf(other,c.selfIdentity(customer)!,"Not allowed")).rejects.toThrow("SELF_CHAT_NOT_CONNECTED");
+  const identity=c.selfIdentity(customer)!;await c.pause(customer);expect(await c.conversationReady(customer,identity)).toBe(false);
+ }finally{await c.close();await rm(root,{recursive:true,force:true});}
+});
 test("mixed native payload and readable self-chat preview preserve all three independent button types",async()=>{
  const buttons:AdButton[]=[{type:"REPLY",label:"Tenho interesse"},{type:"URL",label:"Abrir loja",url:"https://example.com/loja"},{type:"COPY",label:"Copiar cupom",code:"VERAO20"}];
  expect(Creative.safeParse({text:"Confira nossas ofertas",presentation:"CTA",mixedButtons:buttons}).success).toBe(true);

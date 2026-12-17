@@ -32,7 +32,7 @@ test("official assistant preserves independent client histories, requires notice
  await send("visitor-a","sim","unique");expect(requests).toHaveLength(1);expect(JSON.stringify(requests[0])).toContain("padaria");
  await send("visitor-a","sim","unique");expect(requests).toHaveLength(1);
  await send("visitor-b","Tenho um grupo de roupas");expect(requests).toHaveLength(2);expect(JSON.stringify(requests[1])).not.toContain("padaria");
- await send("visitor-a","aprovar campanha");expect(replies.get("visitor-a")?.at(-1)).toContain("vincule sua própria conta");expect(replies.get("visitor-a")?.at(-1)).not.toContain("Campanha aprovada.");
+ await send("visitor-a","aprovar campanha");expect(replies.get("visitor-a")?.at(-1)).toContain("Vincule seu próprio WhatsApp");expect(replies.get("visitor-a")?.at(-1)).not.toContain("Campanha aprovada.");
  await send("visitor-a","minha senha é segredo");expect(requests).toHaveLength(3);
  await send("visitor-a","continuar sem IA");expect(states.get("visitor-a").history).toEqual([]);
  await send("visitor-a","quero anunciar");expect(requests).toHaveLength(3);

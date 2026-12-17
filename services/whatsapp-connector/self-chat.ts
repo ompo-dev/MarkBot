@@ -20,12 +20,23 @@ export class SelfChat {
   connector.onSelfReceipt=async(a,i,target,status)=>this.receipt(a,i,target,status);
  }
  private async enabled(a:Actor,identity:string){return !!await one(this.market.db,"SELECT c.admin_id FROM self_chat_consent c JOIN users u ON u.id=c.admin_id WHERE c.admin_id=$1 AND c.identity_hash=$2 AND c.enabled=true AND u.active=true AND u.role='ADMIN'",[a.id,identity])}
+ async receiveOfficial(a:Actor,identity:string,eventId:string,text:string,quoted?:string){
+  if(!await this.enabled(a,identity)||!await this.connector.conversationReady(a,identity))return false;
+  const decision=/^(?:quero |pode )?(aprovar|recusar|alterar|aprovo|recuso|pedir altera[cç][oõ]es)[.!]?$/i.exec(text.trim());
+  if(quoted&&decision){
+   const row=await one(this.market.db,"SELECT o.proposal_id FROM self_chat_receipts r JOIN outbox o ON o.id=r.event_id WHERE r.admin_id=$1 AND r.identity_hash=$2 AND r.direction='OUT' AND r.state='SENT' AND r.transport_id=$3",[a.id,identity,quoted]);
+   if(row?.proposal_id){const action=/^aprov/i.test(decision[1])?"APROVAR":/^recus/i.test(decision[1])?"RECUSAR":"ALTERAR";await this.receive(a,identity,eventId,"MARKBOT "+action+" "+row.proposal_id);return true;}
+  }
+  if(/^MARKBOT\s+(AJUDA|APROVAR\s+[0-9a-f-]{36}|RECUSAR\s+[0-9a-f-]{36}|ALTERAR\s+[0-9a-f-]{36})$/i.test(text.trim()))await this.receive(a,identity,eventId,text);
+  else await this.assistant.receive(a,identity,eventId,text,quoted);
+  return true;
+ }
  private async activeIdentity(a:Actor){
   const c=await one(this.market.db,"SELECT identity_hash FROM self_chat_consent WHERE admin_id=$1 AND enabled=true",[a.id]);
   if(c&&(typeof this.connector.hasConnectedIdentity==="function"?this.connector.hasConnectedIdentity(a,c.identity_hash):this.connector.selfIdentity(a)===c.identity_hash))return String(c.identity_hash);
   return this.connector.selfIdentity(a);
  }
- async status(a:Actor,connectionId?:string){this.market.role(a,"ADMIN");const identity=connectionId?this.connector.selfIdentity(a,connectionId):await this.activeIdentity(a);const c=identity?await one(this.market.db,"SELECT enabled,native_buttons FROM self_chat_consent WHERE admin_id=$1 AND identity_hash=$2",[a.id,identity]):null;return {name:"Você mesmo",kind:"SELF_CHAT",connected:!!identity,enabled:!!c?.enabled,nativeButtons:!!c?.enabled&&!!c.native_buttons,mode:"LAB_ONLY"}}
+ async status(a:Actor,connectionId?:string){this.market.role(a,"ADMIN");const identity=connectionId?this.connector.selfIdentity(a,connectionId):await this.activeIdentity(a);const c=identity?await one(this.market.db,"SELECT enabled,native_buttons FROM self_chat_consent WHERE admin_id=$1 AND identity_hash=$2",[a.id,identity]):null;return {name:this.connector.officialConversationChannel?"MarkBot":"Você mesmo",kind:"SELF_CHAT",connected:!!identity,enabled:!!c?.enabled,nativeButtons:!!c?.enabled&&!!c.native_buttons,mode:"LAB_ONLY"}}
  async consent(a:Actor,enabled:boolean,connectionId?:string){this.market.role(a,"ADMIN");this.market.dev();const identity=this.connector.selfIdentity(a,connectionId);requireThat(identity,"NOT_CONNECTED");await this.market.db.query("INSERT INTO self_chat_consent(admin_id,identity_hash,enabled) VALUES($1,$2,$3) ON CONFLICT(admin_id) DO UPDATE SET native_buttons=CASE WHEN self_chat_consent.identity_hash=excluded.identity_hash AND excluded.enabled THEN self_chat_consent.native_buttons ELSE false END,identity_hash=excluded.identity_hash,enabled=excluded.enabled,updated_at=now()",[a.id,identity,enabled]);return this.status(a,connectionId)}
  async richTest(a:Actor,kind:RichKind,variant:RichVariant="NATIVE"){this.market.role(a,"ADMIN");this.market.dev();const identity=await this.activeIdentity(a);requireThat(identity&&await this.enabled(a,identity),"SELF_CHAT_DISABLED");await this.connector.testRichSelf(a,identity,kind,variant);return {submitted:true,format:kind,variant,renderingVerified:false,mode:"LAB_ONLY"}}
  async nativeConsent(a:Actor,enabled:boolean){this.market.role(a,"ADMIN");this.market.dev();const identity=await this.activeIdentity(a);requireThat(identity&&await this.enabled(a,identity),"SELF_CHAT_DISABLED");await this.market.db.query("UPDATE self_chat_consent SET native_buttons=$3,updated_at=now() WHERE admin_id=$1 AND identity_hash=$2 AND enabled=true",[a.id,identity,enabled]);return this.status(a)}
@@ -69,7 +80,7 @@ export class SelfChat {
  async flush(){
   for(const a of this.connector.connectedAdmins()){
    const identity=await this.activeIdentity(a);
-   if(!identity||!await this.enabled(a,identity))continue;
+   if(!identity||!await this.enabled(a,identity)||this.connector.officialConversationChannel&&!await this.connector.conversationReady(a,identity))continue;
    await this.webCampaigns.flush(a,identity);
    await this.revokeClosed(a,identity);
    const offers=await all(this.market.db,"SELECT o.id,o.proposal_id,p.gross_cents,p.admin_cents,p.share_bps,p.slot_at,p.expires_at,d.name,c.title,c.mode,c.advertiser_id,r.content FROM outbox o JOIN proposals p ON p.id=o.proposal_id JOIN destinations d ON d.id=p.destination_id JOIN campaigns c ON c.id=p.campaign_id JOIN creatives r ON r.id=p.revision_id WHERE o.user_id=$1 AND o.kind='PROPOSAL' AND p.admin_id=$1 AND p.status='OFFERED' AND p.expires_at>now() AND NOT EXISTS(SELECT 1 FROM self_chat_receipts x WHERE x.admin_id=$1 AND x.identity_hash=$2 AND x.event_id=o.id AND x.direction='OUT') ORDER BY o.created_at LIMIT 5",[a.id,identity]);

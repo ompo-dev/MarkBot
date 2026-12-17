@@ -8,7 +8,7 @@ import {WhatsAppMark as WhatsAppTile} from "./johnbot/src/features/settings/bran
 import {SettingsDialogShell} from "./johnbot/src/features/settings/SettingsDialogShell";
 import {parseBrazilPhone as parseWhatsAppPhoneNumber,formatBrazilPhoneInput,BRAZIL_PHONE_ERROR} from "../../packages/domain/brazil-phone";
 export {SettingsDialogShell};
-function useText(){const value=originalText();const overrides:Record<string,string>={"connector.whatsapp.description":"Seu próprio chat e os grupos administrados no WhatsApp","connector.whatsapp.ownNumberNote":"Seu chat Mensagem para você mesmo e os destinos administrados.","connector.whatsapp.kindPersonalDescription":"O MarkBot responde apenas no seu próprio chat.","connector.whatsapp.removeEffectKept":"As campanhas e os registros comerciais permanecem no MarkBot.","markbot.paused":"Pausado","markbot.reconnecting":"Reconectando","markbot.reconnect":"Reconexão necessária","markbot.waiting":"Aguardando conexão"};return {...value,t:(key:any,params?:any)=>overrides[key]??String(value.t(key,params)).replace(/johnbot|openbot/gi,"MarkBot")};}
+function useText(){const value=originalText();const overrides:Record<string,string>={"connector.whatsapp.description":"Vincule seu número para administrar e publicar nos seus grupos.","connector.whatsapp.ownNumberNote":"Grupos administrados e publicações autorizadas.","connector.whatsapp.kindPersonalDescription":"O atendimento acontece no número oficial do MarkBot.","connector.whatsapp.removeEffectKept":"As campanhas e os registros comerciais permanecem no MarkBot.","markbot.paused":"Pausado","markbot.reconnecting":"Reconectando","markbot.reconnect":"Reconexão necessária","markbot.waiting":"Aguardando conexão"};return {...value,t:(key:any,params?:any)=>overrides[key]??String(value.t(key,params)).replace(/johnbot|openbot/gi,"MarkBot")};}
 function messagingStateUnknown(props:any){return !!props.loadError&&!props.connections.length;}
 export const WHATSAPP_TEXT = {
   title: "connector.whatsapp.title",
@@ -591,7 +591,7 @@ function LinkChoice(props: {
           />
         </Field>
       </Show>
-      <label className="whatsapp-choice-option mb-pair-consent"><Checkbox checked={props.consent} onChange={(value:any)=>props.onConsent(typeof value==="boolean"?value:value.target.checked)} /><span>Sou titular da conta e autorizo o pareamento e o atendimento pelo MarkBot na conversa comigo mesmo.</span></label>
+      <label className="whatsapp-choice-option mb-pair-consent"><Checkbox checked={props.consent} onChange={(value:any)=>props.onConsent(typeof value==="boolean"?value:value.target.checked)} /><span>Sou titular da conta e autorizo o pareamento, a gestão dos grupos selecionados e as publicações que eu aprovar. O atendimento acontece no número oficial do MarkBot.</span></label>
     </>
   );
 }
@@ -766,7 +766,7 @@ export function WhatsAppIntegrationPanel(props: WhatsAppIntegrationPanelProps) {
                       onSetEnabled={(enabled) => props.onSetEnabled(connection.workspaceId, enabled)}
                       onDisconnect={() => setDisconnecting(connection)}
                     />
-                    <Item className="settings-modal-row"><ItemContent><ItemTitle>Número pessoal</ItemTitle><ItemDescription>O MarkBot responde no seu próprio chat. Você pode vincular múltiplos números nesta sessão.</ItemDescription></ItemContent></Item>
+                    <Item className="settings-modal-row"><ItemContent><ItemTitle>Número pessoal</ItemTitle><ItemDescription>O número vinculado será usado para seus grupos e publicações autorizadas. Converse com o MarkBot no canal oficial.</ItemDescription></ItemContent></Item>
 
                   </>
                 )}

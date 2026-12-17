@@ -19,7 +19,7 @@ try{
   });
   await page.goto(root);
   await page.getByRole("button",{name:"Vincular WhatsApp",exact:true}).click();
-  assert.equal(await page.getByRole("link",{name:"Abrir WhatsApp"}).getAttribute("href"),"https://wa.me/555121850797?text=markbot");
+  assert.equal(await page.getByRole("link",{name:"Abrir WhatsApp"}).getAttribute("href"),"https://wa.me/555121850797");
   await page.getByText("Código de pareamento",{exact:true}).click();
   const input=page.locator('input[type="tel"]');
   assert.equal(await input.inputValue(),"+55");
@@ -41,12 +41,12 @@ try{
   connectionId="00000000-0000-4000-8000-000000000001";await page.reload();
   const contact=page.getByRole("link",{name:"Abrir WhatsApp"});
   await contact.waitFor();
-  assert.equal(await contact.getAttribute("href"),"https://wa.me/555121850797?text=markbot");
+  assert.equal(await contact.getAttribute("href"),"https://wa.me/555121850797");
   await page.screenshot({path:".data/contact-review/"+width+"-connected.png",animations:"disabled"});
   connectionId="00000000-0000-4000-8000-000000000002";await page.reload();await contact.waitFor();
-  assert.equal(await contact.getAttribute("href"),"https://wa.me/555121850797?text=markbot");
+  assert.equal(await contact.getAttribute("href"),"https://wa.me/555121850797");
   connectionId=null;await page.reload();await page.getByRole("button",{name:"Vincular WhatsApp",exact:true}).waitFor();
-  assert.equal(await contact.getAttribute("href"),"https://wa.me/555121850797?text=markbot");
+  assert.equal(await contact.getAttribute("href"),"https://wa.me/555121850797");
   assert.deepEqual(errors,[]);
   results.push({width,mask:true,invalidBlocked:true,normalizedSubmission:true,officialContact:true,availableWithoutPairing:true,errors:errors.length});
   await page.close();

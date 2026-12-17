@@ -93,12 +93,23 @@ versions and other enrollment workflows are preserved.
 The public contact is +55 (51) 2185-0797, available without pairing on the
 website. The operator must pair this official WhatsApp account in the
 existing panel; only a verified connected socket for that exact number
-accepts inbound public conversations. Personal accounts still use self-chat.
+accepts inbound public conversations. Personal accounts remain paired for
+group administration and authorized delivery. No invocation or exit
+keyword is required in the official direct chat.
 The public assistant keeps encrypted, independent chat context in Redis
 for up to 24 hours from the last turn, with per-peer and global rate limits.
 It assists with questions, campaign drafts and illustrative previews.
-Account-specific operations, payment, group configuration and approvals
-remain in the authenticated panel; no public sender inherits owner rights.
+An unlinked visitor can ask questions and draft examples only. Once a
+customer pairs their own WhatsApp, the official socket resolves the inbound
+sender against exactly one connected, verified customer identity and the
+existing account consent. The existing campaign assistant executes creation,
+payment simulation, group configuration and approvals under that customer's
+actor and identity. The official socket sends replies, previews and approval
+notifications; personal sockets keep group inventory and publication
+authorization. Self-chat inbound commands are disabled in the cloud daemon.
+Commercial scheduled delivery remains simulated; do not claim real group
+publication until the separately authorized delivery path is validated.
+No public sender inherits owner rights.
 Set MARKBOT_OFFICIAL_CHAT_ENABLED=false to disable the public handler.
 MARKBOT_CONTACT_PHONE can override the legal contact without changing
 the verified official socket allowlist.
