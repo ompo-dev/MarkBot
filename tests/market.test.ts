@@ -751,6 +751,24 @@ test("web milheiro rises as location filters narrow",async()=>{
   rates.push(centsPerThousand);
  }
 });
+test("web price starts before scheduling and follows audience and location",async()=>{
+ const owner=await m.createUser("Live pricing advertiser","ADMIN"),app=buildApp(m);
+ const estimate=async(input:Record<string,unknown>)=>{
+  const response=await app.handle(new Request("http://localhost/v1/advertiser/web-campaigns/estimate",{
+   method:"POST",headers:{Authorization:"Bearer "+owner.token,"Content-Type":"application/json"},
+   body:JSON.stringify({geo:{},desiredAudience:1000,presentation:"TEXT",...input}),
+  }));
+  return {status:response.status,body:await response.json() as {centsPerThousand:number;estimatedCents:number;error?:string}};
+ };
+ const broad=await estimate({}),local=await estimate({geo:{city:"Gravataí"}});
+ expect(broad.status).toBe(200);expect(local.status).toBe(200);
+ expect(local.body.centsPerThousand).toBeGreaterThan(broad.body.centsPerThousand);
+ const double=await estimate({geo:{city:"Gravataí"},desiredAudience:2000});
+ expect(double.body.centsPerThousand).toBe(local.body.centsPerThousand);
+ expect(Math.abs(double.body.estimatedCents-local.body.estimatedCents*2)).toBeLessThanOrEqual(1);
+ const late=await estimate({scheduledAt:new Date(now+hours(11)).toISOString()});
+ expect(late.status).toBe(409);expect(late.body.error).toBe("BOOKING_CUTOFF");
+});
 test("self-chat opt-in, proposal delivery, identity binding and approval replay",async()=>{
  const f=await setup();const messages:string[]=[];let identity="identity-A";
  const fake={selfIdentity:()=>identity,connectedAdmins:()=>[f.admin],sendSelf:async(_a:unknown,_i:unknown,text:string)=>{messages.push(text);return id()}} as unknown as ConnectionService;

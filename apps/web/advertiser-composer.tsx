@@ -1,9 +1,11 @@
-import React,{useEffect,useRef,useState} from "react";
+import React,{useCallback,useEffect,useRef,useState} from "react";
+import {Plus,X} from "lucide-react";
 import type {Geo} from "../../packages/domain";
 import {formats,parseReais,type AdFormat} from "../../services/whatsapp-connector/ad-formats";
 import {dataStore,useDashboardQuery,type Api} from "./data-store";
 import {Button,Card,Heading,Text,Alert,AlertContent,AlertDescription} from "./johnbot-ui-exports";
 import {WhatsAppAdPreview,type CreativePreview} from "./whatsapp-ad-preview";
+import {SearchSelect} from "./johnbot/src/components/molecules/select";
 
 const root="/v1/advertiser/web-campaigns";
 const currency=new Intl.NumberFormat("pt-BR",{style:"currency",currency:"BRL"});
@@ -17,6 +19,12 @@ const emptyCard=():CardInput=>({file:null,text:"",link:"",label:""});
 type Saved={id:string;scheduledAt:string;preview:CreativePreview};
 type PreviewStatus={whatsapp:string;status:string;revisionId:string;hash:string};
 type Price={centsPerThousand:number;estimatedCents:number};
+type Estimate={key:string;price?:Price;error?:string};
+type ActionOption={id:number;text:string};
+const actionLimits={BUTTONS:{count:3,length:20,label:"Botão"},LIST:{count:10,length:24,label:"Item"}};
+const formatOptions=formats.filter(format=>!cloud||!mediaFormats.includes(format.id));
+const minimumNoticeMs=12*3600000;
+const reachMessage="Informe uma meta entre 1 e 1.000.000 de pessoas.";
 const messages:Record<string,string>={
   BOOKING_CUTOFF:"Escolha um horário com mais de 12 horas de antecedência.",
   SELF_CHAT_DISABLED:"Conecte seu WhatsApp e autorize o chat «Mensagem para você mesmo» para enviar a prévia.",
@@ -30,9 +38,12 @@ const messages:Record<string,string>={
   CONNECTOR_RESULT_UNCONFIRMED:"A resposta do conector demorou. Consulte Meus anúncios ou tente novamente com os mesmos dados.",
 };
 const errorText=(error:unknown)=>error instanceof Error?messages[error.message]??error.message:String(error);
-function Field({label,children}:{label:string;children:React.ReactElement<{id?:string}>}){
+function Field({label,optional,children}:{label:string;optional?:boolean;children:React.ReactElement<{id?:string}>|((labelId:string)=>React.ReactNode)}){
   const id=React.useId();
-  return <div className="mb-compose-field"><label htmlFor={id}>{label}</label>{React.cloneElement(children,{id})}</div>;
+  const content=<>{label}{optional&&<span className="mb-compose-optional">Opcional</span>}</>;
+  return <div className="mb-compose-field">{typeof children==="function"
+    ?<><span id={id}>{content}</span>{children(id)}</>
+    :<><label htmlFor={id}>{content}</label>{React.cloneElement(children,{id})}</>}</div>;
 }
 function ErrorMessage({message}:{message:string}){
   return message?<Alert tone="danger" role="alert"><AlertContent><AlertDescription>{message}</AlertDescription></AlertContent></Alert>:null;
@@ -76,19 +87,31 @@ export function AdvertiserComposer({api,categories,onClose,onCreated}:{api:Api;c
   const [title,setTitle]=useState(""),[text,setText]=useState(""),[category,setCategory]=useState("");
   const [format,setFormat]=useState<AdFormat>("TEXT"),[geo,setGeo]=useState<Geo>({});
   const [date,setDate]=useState(""),[hour,setHour]=useState(""),[reach,setReach]=useState("1000"),[budget,setBudget]=useState("");
-  const [link,setLink]=useState(""),[cta,setCta]=useState(""),[options,setOptions]=useState("");
+  const [link,setLink]=useState(""),[cta,setCta]=useState("");
+  const [options,setOptions]=useState<Record<keyof typeof actionLimits,ActionOption[]>>({
+    BUTTONS:[{id:0,text:""}],LIST:[{id:0,text:""}],
+  });
   const [file,setFile]=useState<File|null>(null),[cards,setCards]=useState<CardInput[]>(()=>[emptyCard(),emptyCard()]);
   const [assets,setAssets]=useState<NonNullable<CreativePreview["media"]>>([]);
-  const [estimate,setEstimate]=useState<{key:string;price:Price}|null>(null),[saved,setSaved]=useState<Saved|null>(null);
+  const [estimate,setEstimate]=useState<Estimate|null>(null),[saved,setSaved]=useState<Saved|null>(null);
   const [busy,setBusy]=useState(false),[failure,setFailure]=useState("");
+  const [quoteAttempt,setQuoteAttempt]=useState(0);
   const request=useRef<{body:string;key:string}|null>(null);
+  const quoteRequest=useRef<{api:Api;key:string;promise:Promise<Price>}|null>(null);
+  const nextOptionId=useRef(1),optionFocus=useRef<number|null>(null);
   const scheduledAt=date&&hour?date+"T"+hour+":00-03:00":"";
+  const scheduleReady=Date.parse(scheduledAt)>Date.now()+minimumNoticeMs;
+  const audience=Number(reach),hasValidReach=Number.isInteger(audience)&&audience>=1&&audience<=1000000;
   const geoSelection=Object.fromEntries(Object.entries(geo).map(([key,value])=>[key,value.trim()]).filter(([,value])=>value));
   const wantsMedia=mediaFormats.includes(format)||format==="CTA"&&!!file;
   const hasMedia=format==="CAROUSEL"?cards.some(card=>card.file!==null):wantsMedia&&!!file;
-  const priceInput={geo:geoSelection,category:category||undefined,scheduledAt,desiredAudience:Number(reach),presentation:format,hasMedia};
-  const priceKey=JSON.stringify(priceInput),currentPrice=estimate?.key===priceKey?estimate.price:null;
-  const actions=format==="BUTTONS"||format==="LIST"?options.split("\n").map(line=>line.trim()).filter(Boolean):undefined;
+  const priceKey=hasValidReach?JSON.stringify({geo:geoSelection,category:category||undefined,scheduledAt:scheduleReady?scheduledAt:undefined,desiredAudience:audience,presentation:format,hasMedia}):null;
+  const currentQuote=estimate?.key===priceKey?estimate:null;
+  const actionMode=format==="BUTTONS"||format==="LIST"?format:null;
+  const limits=actionMode?actionLimits[actionMode]:null;
+  const actionOptions=actionMode?options[actionMode]:[];
+  const actions=actionMode?actionOptions.map(option=>option.text.trim()).filter(Boolean):undefined;
+  const categoryOptions=Object.entries(categories).map(([value,label])=>({value,label}));
   const creative:CreativePreview={
     text, presentation:format,
     ...(format==="CTA"?{link:link.trim()||undefined,ctaLabel:cta.trim()||undefined}:{}),
@@ -104,22 +127,36 @@ export function AdvertiserComposer({api,categories,onClose,onCreated}:{api:Api;c
     return ()=>next.forEach(item=>URL.revokeObjectURL(item.demoImage));
   },[format,file,cards]);
 
+  const getEstimate=useCallback((key:string)=>{
+    const current=quoteRequest.current;
+    if(current?.api===api&&current.key===key)return current.promise;
+    const promise:Promise<Price>=api(root+"/estimate","POST",JSON.parse(key)).catch(error=>{
+      if(quoteRequest.current?.promise===promise)quoteRequest.current=null;
+      throw error;
+    });
+    quoteRequest.current={api,key,promise};
+    return promise;
+  },[api]);
+  useEffect(()=>{
+    if(!priceKey||saved)return;
+    let active=true;
+    const timer=window.setTimeout(()=>{
+      void getEstimate(priceKey).then(
+        price=>{if(active)setEstimate({key:priceKey,price});},
+        error=>{if(active)setEstimate({key:priceKey,error:errorText(error)});},
+      );
+    },550);
+    return ()=>{active=false;window.clearTimeout(timer);};
+  },[getEstimate,priceKey,quoteAttempt,saved]);
+
   function updateCard(index:number,patch:Partial<CardInput>){
     setCards(current=>current.map((card,i)=>i===index?{...card,...patch}:card));
   }
-  function validatePriceInput(){
-    if(!scheduledAt||Date.parse(scheduledAt)<=Date.now()+12*3600000)throw Error("BOOKING_CUTOFF");
-    if(!Number.isInteger(Number(reach))||Number(reach)<1||Number(reach)>1000000)throw Error("Informe uma meta entre 1 e 1.000.000 de pessoas.");
-  }
-  async function calculate(){
-    if(busy)return;
-    setBusy(true);
-    setFailure("");
-    try{
-      validatePriceInput();
-      const price:Price=await api(root+"/estimate","POST",priceInput);
-      setEstimate({key:priceKey,price});
-    }catch(e){setFailure(errorText(e));}finally{setBusy(false);}
+  function addOption(){
+    if(!actionMode||!limits||actionOptions.length>=limits.count)return;
+    const id=nextOptionId.current++;
+    optionFocus.current=id;
+    setOptions(current=>({...current,[actionMode]:[...current[actionMode],{id,text:""}]}));
   }
   async function save(event:React.FormEvent){
     event.preventDefault();
@@ -127,13 +164,15 @@ export function AdvertiserComposer({api,categories,onClose,onCreated}:{api:Api;c
     setBusy(true);
     setFailure("");
     try{
-      validatePriceInput();
-      if(actions&&(!actions.length||actions.length>(format==="BUTTONS"?3:10)||new Set(actions).size!==actions.length||actions.some(action=>action.length>(format==="BUTTONS"?20:24))))throw Error("Informe até "+(format==="BUTTONS"?"3 opções com 20 caracteres.":"10 opções com 24 caracteres."));
+      if(!category)throw Error("Selecione uma categoria para a campanha.");
+      if(!(Date.parse(scheduledAt)>Date.now()+minimumNoticeMs))throw Error("BOOKING_CUTOFF");
+      if(!priceKey)throw Error(reachMessage);
+      if(actions&&limits&&(!actions.length||actions.length>limits.count||new Set(actions).size!==actions.length||actions.some(action=>action.length>limits.length)))throw Error("Informe de 1 a "+limits.count+" opções diferentes, com até "+limits.length+" caracteres cada.");
       const attachments=format==="CAROUSEL"?cards.map(card=>card.file):wantsMedia&&file?[file]:[];
       if(format==="CAROUSEL"&&(attachments.some(item=>!item)||new Set(attachments.map(item=>item?.type.startsWith("video/"))).size!==1))throw Error("Preencha os cartões com imagens ou vídeos do mesmo tipo.");
-      let price=currentPrice;
+      let price=currentQuote?.price;
       if(!budget.trim()&&!price){
-        price=await api(root+"/estimate","POST",priceInput) as Price;
+        price=await getEstimate(priceKey);
         setEstimate({key:priceKey,price});
       }
       const budgetCents=budget.trim()?parseReais(budget):price?.estimatedCents;
@@ -147,7 +186,7 @@ export function AdvertiserComposer({api,categories,onClose,onCreated}:{api:Api;c
         media.push({kind:uploaded.kind,ref:uploaded.ref});
       }
       if(new Set(media.map(item=>item.ref)).size!==media.length)throw Error("MEDIA_DUPLICADA");
-      const body={campaign:{title,category,geo:geoSelection,desiredAudience:Number(reach),scheduledAt,budgetCents},creative:{...creative,media}};
+      const body={campaign:{title,category,geo:geoSelection,desiredAudience:audience,scheduledAt,budgetCents},creative:{...creative,media}};
       const fingerprint=JSON.stringify(body);
       if(request.current?.body!==fingerprint)request.current={body:fingerprint,key:crypto.randomUUID()};
       const result:Saved=await dataStore(api).mutate(root,"POST",body,request.current.key);
@@ -166,16 +205,41 @@ export function AdvertiserComposer({api,categories,onClose,onCreated}:{api:Api;c
       <fieldset disabled={busy}>
         <div className="mb-compose-fields">
           <Field label="Nome da campanha"><input required maxLength={120} value={title} onChange={e=>setTitle(e.target.value)}/></Field>
-          <Field label="Categoria"><select required value={category} onChange={e=>setCategory(e.target.value)}><option value="">Selecione</option>{Object.entries(categories).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></Field>
-          <Field label="Formato"><select value={format} onChange={e=>{setFormat(e.target.value as AdFormat);setFile(null)}}>{formats.filter(x=>!cloud||!mediaFormats.includes(x.id)).map(x=><option key={x.id} value={x.id}>{x.label}</option>)}</select></Field>
+          <Field label="Categoria">{labelId=><SearchSelect aria-labelledby={labelId}
+            options={categoryOptions} value={categoryOptions.find(option=>option.value===category)??null}
+            optionValue={option=>option.value} label={option=>option.label}
+            onChange={option=>setCategory(option.value)} disabled={busy}>
+            {category?undefined:<span className="ui-select-value mb-compose-optional">Selecione</span>}
+          </SearchSelect>}</Field>
+          <Field label="Formato">{labelId=><SearchSelect aria-labelledby={labelId}
+            options={formatOptions} value={formatOptions.find(option=>option.id===format)??null}
+            optionValue={option=>option.id} label={option=>option.label}
+            onChange={option=>{if(option.id!==format){setFormat(option.id);setFile(null);}}} disabled={busy}/>}</Field>
         </div>
         <Field label="Texto do anúncio"><textarea required rows={4} maxLength={1800} value={text} onChange={e=>setText(e.target.value)}/></Field>
-        {actions&&<Field label={format==="BUTTONS"?"Botões de resposta (um por linha)":"Itens da lista (um por linha)"}><textarea required rows={3} maxLength={250} value={options} onChange={e=>setOptions(e.target.value)}/></Field>}
+        {actionMode&&limits&&<fieldset>
+          <legend>{actionMode==="BUTTONS"?"Botões de resposta":"Itens da lista"}</legend>
+          {actionOptions.map((option,i)=><div key={option.id} className="mb-compose-option">
+            <Field label={limits.label+" "+(i+1)} optional={i>0}>
+              <input value={option.text} required={i===0} maxLength={limits.length}
+                onChange={e=>{
+                  const text=e.target.value;
+                  setOptions(current=>({...current,[actionMode]:current[actionMode].map(row=>row.id===option.id?{...row,text}:row)}));
+                }}
+                ref={input=>{if(input&&optionFocus.current===option.id){optionFocus.current=null;input.focus();}}}/>
+            </Field>
+            <div className="mb-compose-option-tools">
+              {actionOptions.length>1&&<Button type="button" variant="ghost" size="icon-sm" aria-label={"Remover "+limits.label.toLowerCase()+" "+(i+1)} onClick={()=>setOptions(current=>({...current,[actionMode]:current[actionMode].filter(row=>row.id!==option.id)}))}><X size={16}/></Button>}
+              {i===actionOptions.length-1&&<Button type="button" variant="outline" size="icon-sm" aria-label={"Adicionar "+limits.label.toLowerCase()} disabled={actionOptions.length===limits.count} onClick={addOption}><Plus size={17}/></Button>}
+            </div>
+          </div>)}
+          <Text as="p" tone="muted" variant="caption">Até {limits.count} opções com {limits.length} caracteres cada.</Text>
+        </fieldset>}
         {format==="CTA"&&<div className="mb-compose-fields">
           <Field label="Link HTTPS"><input type="url" pattern="https://.+" required value={link} onChange={e=>setLink(e.target.value)}/></Field>
-          <Field label="Texto do botão"><input maxLength={20} placeholder="Abrir site" value={cta} onChange={e=>setCta(e.target.value)}/></Field>
+          <Field label="Texto do botão" optional><input maxLength={20} placeholder="Abrir site" value={cta} onChange={e=>setCta(e.target.value)}/></Field>
         </div>}
-        {["IMAGE","VIDEO"].includes(format)||format==="CTA"&&!cloud?<Field key={format} label={format==="CTA"?"Mídia opcional":format==="IMAGE"?"Imagem JPG ou PNG":"Vídeo MP4"}><input type="file" required={format!=="CTA"} accept={format==="IMAGE"?"image/jpeg,image/png":format==="VIDEO"?"video/mp4":"image/jpeg,image/png,video/mp4"} onChange={e=>setFile(e.target.files?.[0]??null)}/></Field>:null}
+        {["IMAGE","VIDEO"].includes(format)||format==="CTA"&&!cloud?<Field key={format} label={format==="CTA"?"Mídia":format==="IMAGE"?"Imagem JPG ou PNG":"Vídeo MP4"} optional={format==="CTA"}><input type="file" required={format!=="CTA"} accept={format==="IMAGE"?"image/jpeg,image/png":format==="VIDEO"?"video/mp4":"image/jpeg,image/png,video/mp4"} onChange={e=>setFile(e.target.files?.[0]??null)}/></Field>:null}
         {format==="CAROUSEL"&&<fieldset>
           <legend>Cartões do carrossel</legend>
           {cards.map((card,i)=><fieldset key={i}>
@@ -184,7 +248,7 @@ export function AdvertiserComposer({api,categories,onClose,onCreated}:{api:Api;c
               <Field label="Imagem ou vídeo"><input required type="file" accept="image/jpeg,image/png,video/mp4" onChange={e=>updateCard(i,{file:e.target.files?.[0]??null})}/></Field>
               <Field label="Texto do cartão"><input required maxLength={160} value={card.text} onChange={e=>updateCard(i,{text:e.target.value})}/></Field>
               <Field label="Link HTTPS do cartão"><input required type="url" pattern="https://.+" value={card.link} onChange={e=>updateCard(i,{link:e.target.value})}/></Field>
-              <Field label="Texto do botão"><input maxLength={20} placeholder="Ver detalhes" value={card.label} onChange={e=>updateCard(i,{label:e.target.value})}/></Field>
+              <Field label="Texto do botão" optional><input maxLength={20} placeholder="Ver detalhes" value={card.label} onChange={e=>updateCard(i,{label:e.target.value})}/></Field>
             </div>
           </fieldset>)}
           <div className="mb-between mb-wrap">
@@ -195,19 +259,23 @@ export function AdvertiserComposer({api,categories,onClose,onCreated}:{api:Api;c
       </fieldset>
       <fieldset disabled={busy}>
         <legend>Segmentação e programação</legend>
-        <div className="mb-compose-fields">{geoFields.map(([key,label])=><Field key={key} label={label}><input maxLength={80} value={geo[key]??""} onChange={e=>setGeo({...geo,[key]:e.target.value})}/></Field>)}</div>
+        <div className="mb-compose-fields">{geoFields.map(([key,label])=><Field key={key} label={label} optional><input maxLength={80} value={geo[key]??""} onChange={e=>setGeo({...geo,[key]:e.target.value})}/></Field>)}</div>
         <div className="mb-compose-fields">
           <Field label="Data da publicação"><input type="date" required value={date} onChange={e=>setDate(e.target.value)}/></Field>
           <Field label="Horário de Brasília"><input type="time" required value={hour} onChange={e=>setHour(e.target.value)}/></Field>
           <Field label="Meta de pessoas"><input type="number" min={1} max={1000000} required value={reach} onChange={e=>setReach(e.target.value)}/></Field>
-          <Field label="Orçamento máximo (R$)"><input inputMode="decimal" value={budget} onChange={e=>setBudget(e.target.value)} placeholder="Usar o valor estimado"/></Field>
+          <Field label="Orçamento máximo (R$)" optional><input inputMode="decimal" value={budget} onChange={e=>setBudget(e.target.value)} placeholder="Usar o valor estimado"/></Field>
         </div>
-        <Text as="p" tone="muted" variant="caption">Os campos de localização são opcionais. Segmentações mais específicas aumentam o preço por milheiro.</Text>
-        <div className="mb-between mb-wrap">
-          <Button type="button" variant="outline" disabled={busy} onClick={()=>void calculate()}>Calcular preço</Button>
-          {currentPrice&&<Text as="p" aria-live="polite">{money(currentPrice.centsPerThousand)} por mil pessoas (referência) · {money(currentPrice.estimatedCents)} estimados para a meta</Text>}
+        <div className="mb-compose-estimate" role="status" aria-atomic="true">
+          {currentQuote?.price?<dl>
+            <div><dt>Preço por mil pessoas</dt><dd>{money(currentQuote.price.centsPerThousand)}</dd></div>
+            <div><dt>{scheduleReady?"Estimativa para a meta":"Estimativa inicial"}</dt><dd>{money(currentQuote.price.estimatedCents)}</dd></div>
+          </dl>:<Text as="p">{!hasValidReach?reachMessage:currentQuote?.error??"Calculando estimativa…"}</Text>}
         </div>
-        {currentPrice&&<Text as="p" tone="muted" variant="caption">O valor final depende da disponibilidade e das condições dos grupos.</Text>}
+        {currentQuote?.error&&<div><Button type="button" size="sm" variant="outline" onClick={()=>{setEstimate(null);setQuoteAttempt(n=>n+1);}}>Tentar outra vez</Button></div>}
+        <Text as="p" tone="muted" variant="caption">{scheduleReady
+          ?"O valor final depende da disponibilidade e das condições dos grupos."
+          :scheduledAt?messages.BOOKING_CUTOFF:"Preencha a data e o horário para incluir as condições de publicação na estimativa."}</Text>
       </fieldset>
       {text.trim()&&<div className="mb-section"><Heading as="h4" size="sm">Prévia do WhatsApp</Heading><WhatsAppAdPreview creative={creative} id="web-draft" scope="campaign" at={scheduledAt}/></div>}
       <ErrorMessage message={failure}/>

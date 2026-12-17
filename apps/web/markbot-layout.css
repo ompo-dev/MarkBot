@@ -40,9 +40,19 @@ body{background:var(--johnbot-bg-canvas);color:var(--johnbot-text-primary);font:
 .mb-compose legend{padding-inline:6px;font-weight:600}
 .mb-compose-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:12px}
 .mb-compose-field{display:grid;gap:5px;min-width:0;font-size:13px}
-.mb-compose-field :is(input,select,textarea){box-sizing:border-box;width:100%;min-width:0;padding:8px 10px;border:1px solid var(--johnbot-border-strong);border-radius:6px;background:var(--johnbot-surface);color:inherit;font:inherit;color-scheme:dark}
+.mb-compose-field :is(input,textarea){box-sizing:border-box;width:100%;min-width:0;padding:8px 10px;border:1px solid var(--johnbot-border-strong);border-radius:6px;background:var(--johnbot-surface);color:inherit;font:inherit;color-scheme:dark}
 .mb-compose-field textarea{resize:vertical}
-.mb-compose-field :is(input,select,textarea):focus-visible{outline:2px solid var(--johnbot-accent);outline-offset:1px}
+.mb-compose-field :is(input,textarea):focus-visible{outline:2px solid var(--johnbot-accent);outline-offset:1px}
+.mb-compose-field :is(.ui-select,.ui-select-trigger){width:100%;min-width:0}
+.mb-compose-field .ui-select-trigger{min-height:36px}
+.mb-compose-optional{margin-inline-start:8px;color:var(--johnbot-text-muted);font-size:11px;font-weight:400}
+.mb-compose-field .ui-select-value.mb-compose-optional{margin-inline-start:0;font-size:inherit}
+.mb-compose-option{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px}
+.mb-compose-option-tools{display:flex;gap:4px;align-items:center;min-height:35px}
+.mb-compose-estimate{min-height:66px;display:grid;align-items:center;padding:10px 12px;border:1px solid var(--johnbot-border);border-radius:8px;background:var(--johnbot-surface)}
+.mb-compose-estimate dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,135px),1fr));gap:8px 16px;margin:0}
+.mb-compose-estimate dt{color:var(--johnbot-text-secondary);font-size:12px}
+.mb-compose-estimate dd{margin:2px 0 0;font-size:18px;font-weight:600;font-variant-numeric:tabular-nums}
 .mb-between{display:flex;align-items:center;justify-content:space-between;gap:var(--johnbot-space-2);min-width:0}
 .mb-wrap{flex-wrap:wrap}
 .mb-actions{display:flex;align-items:center;flex-wrap:wrap;gap:var(--johnbot-space-2)}

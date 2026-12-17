@@ -8,7 +8,8 @@ import type {ConnectionService} from "./connection-service";
 
 const webCampaign=CampaignInput.omit({mode:true});
 const draft=z.object({campaign:webCampaign,creative:Creative}).strict();
-const priceInput=webCampaign.pick({geo:true,scheduledAt:true,desiredAudience:true}).extend({
+const priceInput=webCampaign.pick({geo:true,desiredAudience:true}).extend({
+  scheduledAt:webCampaign.shape.scheduledAt.optional(),
   category:webCampaign.shape.category.optional(),
   presentation:Creative.shape.presentation,
   hasMedia:z.boolean().optional(),
@@ -24,16 +25,16 @@ export class WebCampaigns {
 
   async price(a:Actor,input:unknown){
     this.market.role(a,"ADMIN");
-    const x=priceInput.parse(input),at=time(x.scheduledAt),now=this.market.now();
-    requireThat(at>now+hours(12),"BOOKING_CUTOFF");
+    const x=priceInput.parse(input),at=x.scheduledAt?time(x.scheduledAt):undefined,now=this.market.now();
+    requireThat(at===undefined||at>now+hours(12),"BOOKING_CUTOFF");
     const config=await this.market.pricingConfig(this.market.db);
     const creative={presentation:x.presentation,media:x.hasMedia?[true]:[]};
     const estimate=(members:number,scarcity=0)=>config.version===2
       ? quoteV2(members,1000,0,pricingFactors(x.geo,at,now,creative,scarcity,1),config.parameters)
       : quote(members,x.geo,1000,0);
     const reference=estimate(1000);
-    const inventory=x.category?await this.market.estimateInventory({...x,category:x.category,creative}):null;
-    const estimatedCents=inventory&&inventory.coverage>=x.desiredAudience?inventory.cost:estimate(x.desiredAudience,1).gross;
+    const inventory=x.category&&x.scheduledAt?await this.market.estimateInventory({...x,category:x.category,scheduledAt:x.scheduledAt,creative}):null;
+    const estimatedCents=inventory&&inventory.coverage>=x.desiredAudience?inventory.cost:estimate(x.desiredAudience,at===undefined?0:1).gross;
     return {centsPerThousand:"centsPerThousand" in reference?reference.centsPerThousand:reference.gross,estimatedCents};
   }
 

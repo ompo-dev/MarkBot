@@ -77,9 +77,9 @@ export function quoteV2(members:number,shareBps:number,minPayoutCents:number,fac
   return {gross,...split(gross),shareBps,floor,viable:true,version:2,score,premiumBps,centsPerThousand:Math.round(centsPerThousand),factors:{...factors},parameters:p};
 }
 const hourFormatter=new Intl.DateTimeFormat("en-GB",{timeZone:"America/Sao_Paulo",hour:"2-digit",hourCycle:"h23"});
-export function pricingFactors(geo:Geo,scheduledAt:number,now:number,creative?:{presentation?:string;format?:string;media?:unknown[]},scarcity=0,categoryPrecision=0):PricingFactors{
-  const hour=Number(hourFormatter.format(new Date(scheduledAt)));
+export function pricingFactors(geo:Geo,scheduledAt:number|undefined,now:number,creative?:{presentation?:string;format?:string;media?:unknown[]},scarcity=0,categoryPrecision=0):PricingFactors{
+  const hour=scheduledAt===undefined?0:Number(hourFormatter.format(new Date(scheduledAt)));
   const depth=geo.street?1:geo.neighborhood?.85:geo.city?.65:geo.state?.35:geo.country?.15:geo.continent?.05:0;
   const geoPrecision=Math.min(1,.8*depth+.2*geoKeys.filter(key=>geo[key]).length/geoKeys.length);
-  return {geo:geoPrecision,category:categoryPrecision,scarcity,time:hour>=18&&hour<22?1:hour>=8&&hour<18?.5:0,urgency:Math.max(0,Math.min(1,1-(scheduledAt-now)/86400000/3)),complexity:creative?.format==="CAROUSEL"||creative?.presentation==="CAROUSEL"?1:creative?.presentation==="VIDEO"?.8:creative?.media?.length?.5:creative?.presentation==="LIST"?.3:creative?.presentation==="BUTTONS"||creative?.presentation==="CTA"?.2:0};
+  return {geo:geoPrecision,category:categoryPrecision,scarcity,time:hour>=18&&hour<22?1:hour>=8&&hour<18?.5:0,urgency:scheduledAt===undefined?0:Math.max(0,Math.min(1,1-(scheduledAt-now)/86400000/3)),complexity:creative?.format==="CAROUSEL"||creative?.presentation==="CAROUSEL"?1:creative?.presentation==="VIDEO"?.8:creative?.media?.length?.5:creative?.presentation==="LIST"?.3:creative?.presentation==="BUTTONS"||creative?.presentation==="CTA"?.2:0};
 }
