@@ -62,6 +62,7 @@ export class ConnectionService {
  onOfficialMessage?: (input:{owner:Actor;peer:string;eventId:string;text:string;quoted?:string;customer?:{actor:Actor;identity:string};reply:(message:string|AnyMessageContent)=>Promise<string>})=>Promise<void>;
  officialConversationChannel=false;
  private officialSockets=new WeakSet<WASocket>();
+ private officialPeers=new WeakMap<WASocket,Map<string,{peer:string;alternate?:string}>>();
  private async officialSocket(s:Session,socket:WASocket,actor:Actor){
   if(process.env.MARKBOT_OFFICIAL_CHAT_ENABLED==="false"||!this.current(s)||s.socket!==socket||s.status!=="CONNECTED")return false;
   if(this.officialSockets.has(socket))return true;
@@ -84,16 +85,19 @@ export class ConnectionService {
   return !!saved&&savedOwnerPhoneMatches(MARKBOT_OFFICIAL_PHONE,saved.creds.me,saved.keys);
  }
  async officialReady(){return !!await this.officialConnection();}
- private async customerForPeer(official:WASocket,peer:string){
+ private async customerForPeer(official:WASocket,peer:string,alternate?:string){
   // Resolve a LID via the official socket's authenticated mapping. Never
   // identify a customer by an arbitrary number written in message text.
   let phone=verifiedBrazilPhone(peer);
+  const alt=directAddress(alternate);
+  if(!phone&&peer.endsWith("@lid")&&alt?.endsWith("@s.whatsapp.net"))phone=verifiedBrazilPhone(alt);
   if(!phone&&peer.endsWith("@lid"))try{phone=verifiedBrazilPhone((await Promise.race([official.signalRepository?.lidMapping?.getPNForLID(peer),new Promise<null>(r=>setTimeout(()=>r(null),1800))]))??undefined);}catch{}
-  if(!phone||phone===MARKBOT_OFFICIAL_PHONE)return undefined;
+  if(phone===MARKBOT_OFFICIAL_PHONE)return undefined;
   const matches:{actor:Actor;identity:string}[]=[];
   for(const s of this.allSessions()){
    if(s.status!=="CONNECTED"||!s.socket)continue;
-   const identity=this.selfJid(s);if(identity&&await this.phoneFor(s)===phone&&s.status==="CONNECTED"&&this.current(s))matches.push({actor:this.actorFor(s),identity:hash(identity)});
+   const socket=s.socket,identity=this.selfJid(s),aliases=selfAddresses(identity,socket.user?.lid,socket.user?.phoneNumber);
+   if(identity&&(isSelfAddress(aliases,peer,alt)||phone&&await this.phoneFor(s)===phone)&&s.status==="CONNECTED"&&s.socket===socket&&this.current(s))matches.push({actor:this.actorFor(s),identity:hash(identity)});
   }
   return matches.length===1?matches[0]:undefined;
  }
@@ -103,8 +107,9 @@ export class ConnectionService {
   if(!this.officialConversationChannel)return {socket:personal,jid:this.selfJid(s)!};
   const phone=await this.phoneFor(s),official=await this.officialConnection();
   requireThat(phone&&phone!==MARKBOT_OFFICIAL_PHONE&&official&&this.current(s)&&s.socket===personal&&s.status==="CONNECTED","OFFICIAL_CHAT_NOT_CONNECTED");
-  const jid=phone+"@s.whatsapp.net";
-  const customer=await this.customerForPeer(official.socket,jid);
+  const observed=this.officialPeers.get(official.socket)?.get(a.id+":"+identity);
+  const jid=observed?.peer??phone+"@s.whatsapp.net";
+  const customer=await this.customerForPeer(official.socket,jid,observed?.alternate);
   requireThat(customer?.actor.id===a.id&&customer.identity===identity,"OFFICIAL_CUSTOMER_NOT_VERIFIED");
   requireThat(await this.officialSocket(official.session,official.socket,this.actorFor(official.session)),"OFFICIAL_CHAT_NOT_CONNECTED");
   return {socket:official.socket,jid};
@@ -348,14 +353,21 @@ export class ConnectionService {
         if(!await this.officialSocket(s,socket,actor))return;
         // The reply target is captured from this authenticated inbound event,
         // never supplied by an LLM or an external request.
-        const customer=await this.customerForPeer(socket,peer);
+        const alternate=directAddress(m.key.remoteJidAlt)??undefined;
+        const customer=await this.customerForPeer(socket,peer,alternate);
+        if(customer){
+         let peers=this.officialPeers.get(socket);if(!peers){peers=new Map();this.officialPeers.set(socket,peers);}
+         const scope=customer.actor.id+":"+customer.identity;peers.delete(scope);peers.set(scope,{peer,alternate});
+         if(peers.size>128)peers.delete(peers.keys().next().value!);
+        }
+        logger.warn({connectionId:s.id,linked:!!customer},"MarkBot official inbound accepted");
         await this.onOfficialMessage?.({owner:actor,peer,eventId:m.key.id!,text:input,quoted:m.message?.extendedTextMessage?.contextInfo?.stanzaId??undefined,customer,reply:async message=>{
          requireThat(await this.officialSocket(s,socket,actor),"OFFICIAL_CHAT_NOT_CONNECTED");
          const messageId=generateMessageIDV2(socket.user?.id);this.rememberOutgoing(messageId);
          const sent=await socket.sendMessage(peer,typeof message==="string"?{text:message,linkPreview:null}:message,{messageId});
-         requireThat(sent?.key.id,"OFFICIAL_CHAT_SEND_UNCERTAIN");return sent.key.id;
+         requireThat(sent?.key.id,"OFFICIAL_CHAT_SEND_UNCERTAIN");logger.warn({connectionId:s.id},"MarkBot official reply submitted");return sent.key.id;
         }});
-       })().catch(()=>logger.warn({connectionId:s.id},"MarkBot official conversation failed"));
+       })().catch(error=>logger.warn({connectionId:s.id,error:error instanceof Error?error.name:"UNKNOWN"},"MarkBot official conversation failed"));
        continue;
      }
      if(this.officialConversationChannel)continue;

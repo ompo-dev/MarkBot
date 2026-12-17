@@ -32,8 +32,14 @@ test("official socket replies to verified linked customers without using their p
   const emit=(index:number,peer:string,fromMe=false)=>sockets[index].ev.emit("messages.upsert",{type:"notify",messages:[{key:{id:randomUUID(),remoteJid:peer,fromMe},messageTimestamp:Math.floor(Date.now()/1000),message:{conversation:"Quero anunciar"}}]});
   emit(0,phones[1]+"@s.whatsapp.net");await until(()=>sent.length===1);
   expect(incoming[0].customer.actor.id).toBe(customer.id);expect(sent[0].index).toBe(0);expect(sent[0].jid).toBe(phones[1]+"@s.whatsapp.net");
+  // WhatsApp may deliver the sender as a LID with a verified alternate PN.
+  // Replies must retain that exact incoming address, including subsequent sends.
+  sockets[0].ev.emit("messages.upsert",{type:"notify",messages:[{key:{id:randomUUID(),remoteJid:"987654321@lid",remoteJidAlt:phones[1]+"@s.whatsapp.net",fromMe:false},messageTimestamp:Math.floor(Date.now()/1000),message:{conversation:"Oi"}}]});
+  await until(()=>sent.length===2);
+  expect(incoming[1].customer.actor.id).toBe(customer.id);expect(sent[1].index).toBe(0);expect(sent[1].jid).toBe("987654321@lid");
+  await c.sendSelf(customer,c.selfIdentity(customer)!,"Resposta posterior");expect(sent[2].jid).toBe("987654321@lid");
   emit(1,phones[1]+"@s.whatsapp.net",true);emit(1,phones[2]+"@s.whatsapp.net");await delay();
-  expect(personalCalls).toBe(0);expect(incoming).toHaveLength(1);
+  expect(personalCalls).toBe(0);expect(incoming).toHaveLength(2);
   await expect(c.sendSelf(other,c.selfIdentity(customer)!,"Not allowed")).rejects.toThrow("SELF_CHAT_NOT_CONNECTED");
   const identity=c.selfIdentity(customer)!;await c.pause(customer);expect(await c.conversationReady(customer,identity)).toBe(false);
  }finally{await c.close();await rm(root,{recursive:true,force:true});}
