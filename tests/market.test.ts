@@ -1,4 +1,4 @@
-import { beforeAll, afterAll, expect, test } from "bun:test";
+import { beforeAll, beforeEach, afterAll, expect, test } from "bun:test";
 import { openDb, one, all, type Database } from "../packages/db";
 import {ReadSide} from "../packages/db/read-side";
 import { Market } from "../packages/campaigns/market";
@@ -62,6 +62,8 @@ beforeAll(async () => {
 afterAll(async () => {
   await db?.close();
 });
+// Keep simulated time independent between tests and independent of CI wall time.
+beforeEach(()=>{now=Date.parse("2026-12-17T15:00:00-03:00");});
 test("BRL parsing is deterministic and does not mistake unrelated numbers for budgets",()=>{
  for(const [s,cents] of [["150",15000],["R$ 150",15000],["150,50",15050],["1.500,50",150050],["1.500",150000],["1,50",150],["150.50",15050],["150 reais",15000]] as const)expect(parseReais(s)).toBe(cents);
  expect(parseReais("-150")).toBeNull();expect(parseReais("150 pessoas")).toBeNull();expect(parseReais("150,999")).toBeNull();
