@@ -18,8 +18,8 @@ const json=async(request:Request)=>{const bytes=await readBoundedBody(request,65
 type BrowserActor=Actor&{active:boolean};
 export class CloudPairing{
  private security=new RequestSecurity(true);
- constructor(private db:Database,private connector:ConnectionService,private api:(request:Request)=>Promise<Response>,private admission:(scope:string,rate:number,burst:number)=>Promise<void>){
-  connector.onPaired=async(a,identity)=>{
+ constructor(private db:Database,private connector:ConnectionService,private api:(request:Request)=>Promise<Response>,private admission:(scope:string,rate:number,burst:number)=>Promise<void>,private onVerifiedPaired?:(actor:Actor,phone:string)=>Promise<void>){
+  connector.onPaired=async(a,identity,verifiedPhone)=>{
    // Persist the consent from the pairing form after the verified handshake,
    // independently of whether the browser stays open to poll the status.
    await this.db.tx(async q=>{
@@ -27,6 +27,7 @@ export class CloudPairing{
     if(!await one(q,"SELECT id FROM users WHERE id=$1 AND active=true AND role='ADMIN'",[a.id]))return;
     await q.query("INSERT INTO self_chat_consent(admin_id,identity_hash,enabled) VALUES($1,$2,true) ON CONFLICT(admin_id,identity_hash) DO NOTHING",[a.id,identity]);
    });
+   if(this.onVerifiedPaired&&verifiedPhone)await this.onVerifiedPaired(a,verifiedPhone);
   };
  }
  async handle(request:Request):Promise<Response>{

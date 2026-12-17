@@ -45,7 +45,7 @@ function safeReply(text:string){
 export class OfficialAssistant{
  private queues=new Map<string,{tail:Promise<void>;pending:number}>();
  private pending=0;
- constructor(private store:OfficialConversationStore,private admit:(peer:string)=>Promise<void>,private activeOwner:(owner:string)=>Promise<boolean>,private provider:FlowProvider=defaultFlowProvider()){}
+ constructor(private store:OfficialConversationStore,private admit:(peer:string)=>Promise<void>,private activeOwner:(owner:string)=>Promise<boolean>,private provider:FlowProvider=defaultFlowProvider(),private customerFlow?:(input:Incoming,request:string)=>Promise<void>){}
  async receive(input:Incoming){
   const {peer,eventId,reply}=input;
   if(!await this.activeOwner(input.owner.id)||!await this.store.claim(peer,eventId))return;
@@ -79,6 +79,10 @@ export class OfficialAssistant{
    if(!aiAvailable()){await reply("O atendimento por IA está indisponível agora. Você pode usar o painel em "+MARKBOT_SITE+".");return;}
    if(state.consent==="ACTIVE"&&q==="markbot"){await reply("Oi! Quer continuar nosso atendimento ou conversar sobre um novo anúncio?");return;}
    const actual=state.consent==="NOTICE"&&state.initial&&/^(?:sim|ok|aceito|pode continuar)$/.test(q)?state.initial:request;
+   if(this.customerFlow){
+    state.consent="ACTIVE";delete state.initial;await this.store.save(peer,state);
+    await this.customerFlow(input,actual);return;
+   }
    if(state.consent==="NOTICE"&&state.initial&&actual!==state.initial&&rememberAgentInput(state.initial))state.history.push({role:"user",text:state.initial});
    state.consent="ACTIVE";delete state.initial;
    state.history=[...state.history,{role:"user" as const,text:actual}].slice(-12);

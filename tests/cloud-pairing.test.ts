@@ -36,7 +36,8 @@ test("cloud pairing grants no private access before QR approval and restores an 
  } as unknown as WASocket;};
  const create=()=>new ConnectionService(new SessionStore("unused",new PostgresSessionStorage(db,key)),factory,()=>true,new DestinationStore(db));
  let connector=create();
- const pairing=()=>{const app=buildApp(market,connector);return new CloudPairing(db,connector,r=>app.handle(r),async()=>{});};
+ let provenPhone:string|null=null;
+ const pairing=()=>{const app=buildApp(market,connector);return new CloudPairing(db,connector,r=>app.handle(r),async()=>{},async(_actor,phone)=>{provenPhone=phone;});};
  let gateway=pairing();
  const origin="https://markbot.example.invalid",root="/v1/connector/whatsapp";
  const request=(path:string,method="GET",cookie?:string,body?:unknown,from=origin)=>new Request(origin+path,{method,headers:{...(cookie?{cookie}:{}),...(method==="POST"?{origin:from,"content-type":"application/json"}:{})},body:body===undefined?undefined:JSON.stringify(body)});
@@ -68,6 +69,7 @@ test("cloud pairing grants no private access before QR approval and restores an 
   events.emit("connection.update",{connection:"open"});
   const until=Date.now()+3000;while(connector.status(actor).status!=="CONNECTED"&&Date.now()<until)await Bun.sleep(20);
   expect(connector.status(actor).status).toBe("CONNECTED");
+  expect(String(provenPhone)).toBe("5551987651234");
   expect(connector.status(actor).qrRevision).toBeNull();
   expect((await one(db,"SELECT enabled FROM self_chat_consent WHERE admin_id=$1 AND identity_hash=$2",[actor.id,connector.selfIdentity(actor)])).enabled).toBe(true);
   expect((await one(db,"SELECT active FROM users WHERE id=$1",[actor.id])).active).toBe(true);

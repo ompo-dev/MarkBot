@@ -18,6 +18,7 @@ import {MARKBOT_OFFICIAL_PHONE} from "../../packages/domain/official-contact";
 type Status="IDLE"|"WAITING"|"CONNECTED"|"RECONNECTING"|"DISCONNECTED"|"FAILED"|"PAUSED";
 type Session={id:string;storeKey?:string;owner:string;status:Status;qr:string|null;code:string|null;error:string|null;expiresAt:number;socket?:WASocket;timer?:ReturnType<typeof setTimeout>;auth?:Awaited<ReturnType<SessionStore["auth"]>>;attempts:number;lastDisconnectCode?:number;lastDisconnectAt?:number;selected:Map<string,Destination>;groups:Map<string,Destination>;phone?:string;codeRequested:boolean;loadedAt?:number;lastIdentity?:string;resuming?:boolean;pairingRestart?:boolean;pairedConsentRecorded?:boolean};
 type Factory=(auth:AuthenticationState)=>WASocket|Promise<WASocket>;
+export type OfficialPreview=(kind:AdFormat,text:string,link:string|undefined,assets:{kind:"IMAGE"|"VIDEO";bytes:Buffer;mime:string}[],label?:string,options?:{actions?:string[];cardTexts?:string[];cardLinks?:string[];cardLabels?:string[];ctaLabel?:string;ctaCopyCode?:string;mixedButtons?:AdButton[]})=>Promise<string|null>;
 const logger=pino({level:process.env.MARKBOT_WHATSAPP_LOG_LEVEL??"warn"});
 let cachedWebVersion:{version:Awaited<ReturnType<typeof fetchLatestWaWebVersion>>["version"];until:number}|undefined;
 let versionRequest:Promise<void>|undefined;
@@ -57,9 +58,10 @@ export class ConnectionService {
   return [...map.values()].find(s=>s.status==="CONNECTED"&&this.selfJid(s)&&hash(this.selfJid(s)!)===identity);
  }
  onSelfCommand?: (actor:Actor,identity:string,eventId:string,command:string)=>Promise<void>;
- onPaired?: (actor:Actor,identity:string)=>Promise<void>;
+ onPaired?: (actor:Actor,identity:string,verifiedPhone?:string)=>Promise<void>;
+ onVerifiedConnected?: (actor:Actor,verifiedPhone:string)=>Promise<void>;
  onSelfAI?: (actor:Actor,identity:string,eventId:string,command:string,quoted?:string)=>Promise<void>;
- onOfficialMessage?: (input:{owner:Actor;peer:string;eventId:string;text:string;quoted?:string;customer?:{actor:Actor;identity:string};reply:(message:string|AnyMessageContent)=>Promise<string>})=>Promise<void>;
+ onOfficialMessage?: (input:{owner:Actor;peer:string;eventId:string;text:string;quoted?:string;verifiedPhone?:string;customer?:{actor:Actor;identity:string};reply:(message:string|AnyMessageContent)=>Promise<string>;preview?:OfficialPreview})=>Promise<void>;
  officialConversationChannel=false;
  private officialSockets=new WeakSet<WASocket>();
  private officialPeers=new WeakMap<WASocket,Map<string,{peer:string;alternate?:string}>>();
@@ -136,14 +138,18 @@ export class ConnectionService {
  async ownContactPhone(a:Actor,connectionId?:string){
   this.admin(a);const s=this.pick(a.id,connectionId),socket=s?.socket;
   requireThat(s?.status==="CONNECTED"&&socket,"SELF_CHAT_NOT_CONNECTED",409);
+  const phone=await this.verifiedSocketPhone(s,socket);
+  requireThat(phone,"SELF_CHAT_PHONE_UNAVAILABLE",409);
+  return phone;
+ }
+ private async verifiedSocketPhone(s:Session,socket:WASocket){
   const user=socket.user;
   let phone=verifiedBrazilPhone(user?.id?.endsWith("@s.whatsapp.net")?user.id:undefined)||verifiedBrazilPhone(user?.phoneNumber);
   if(!phone){
    const lid=ownWhatsAppLid(user),mapping=socket.signalRepository?.lidMapping;
    if(lid&&mapping)try{const pn=await Promise.race([mapping.getPNForLID(lid),new Promise<null>(resolve=>setTimeout(()=>resolve(null),1800))]);phone=verifiedBrazilPhone(pn??undefined);}catch{}
   }
-  requireThat(this.current(s)&&s.socket===socket&&s.status==="CONNECTED"&&phone,"SELF_CHAT_PHONE_UNAVAILABLE",409);
-  return phone;
+  return this.current(s)&&s.socket===socket?phone:null;
  }
  async hasVerifiedOwnerPhone(a:Actor,phone:string){
   if(a.role!=="ADMIN"||!/^\d{8,15}$/.test(phone))return false;
@@ -357,18 +363,48 @@ export class ConnectionService {
         // never supplied by an LLM or an external request.
         const alternate=directAddress(m.key.remoteJidAlt)??undefined;
         const customer=await this.customerForPeer(socket,peer,alternate);
+        let verifiedPhone=verifiedBrazilPhone(peer)??verifiedBrazilPhone(alternate);
+        if(!verifiedPhone&&peer.endsWith("@lid"))try{const pn=await Promise.race([socket.signalRepository?.lidMapping?.getPNForLID(peer),new Promise<null>(r=>setTimeout(()=>r(null),1800))]);verifiedPhone=verifiedBrazilPhone(pn??undefined);}catch{}
         if(customer){
          let peers=this.officialPeers.get(socket);if(!peers){peers=new Map();this.officialPeers.set(socket,peers);}
          const scope=customer.actor.id+":"+customer.identity;peers.delete(scope);peers.set(scope,{peer,alternate});
          if(peers.size>128)peers.delete(peers.keys().next().value!);
         }
         logger.warn({connectionId:s.id,linked:!!customer},"MarkBot official inbound accepted");
-        await this.onOfficialMessage?.({owner:actor,peer,eventId:m.key.id!,text:input,quoted:m.message?.extendedTextMessage?.contextInfo?.stanzaId??undefined,customer,reply:async message=>{
+        const reply=async(message:string|AnyMessageContent)=>{
          requireThat(await this.officialSocket(s,socket,actor),"OFFICIAL_CHAT_NOT_CONNECTED");
          const messageId=generateMessageIDV2(socket.user?.id);this.rememberOutgoing(messageId);
          const sent=await socket.sendMessage(peer,typeof message==="string"?{text:message,linkPreview:null}:message,{messageId});
          requireThat(sent?.key.id,"OFFICIAL_CHAT_SEND_UNCERTAIN");logger.warn({connectionId:s.id},"MarkBot official reply submitted");return sent.key.id;
-        }});
+        };
+        const preview:OfficialPreview=async(kind,text,link,assets,label,options)=>{
+         requireThat(await this.officialSocket(s,socket,actor),"OFFICIAL_CHAT_NOT_CONNECTED");
+         const body=(label?"*"+label+"*\n":"")+text;
+         let content:proto.IMessage|undefined;
+         if(kind==="BUTTONS"||kind==="LIST"){
+          const choices=(options?.actions??previewActions(kind)).map((label,n)=>({label,id:"MB_PREVIEW_"+(n+1)}));
+          content=kind==="BUTTONS"?nativeButtons(body,choices):nativeList(body,choices);
+         }else if(kind==="CTA"){
+          content=options?.mixedButtons?.length?nativeMixed(body,options.mixedButtons):options?.ctaCopyCode?nativeCopy(body,options.ctaCopyCode,options.ctaLabel??"Copiar código"):link?nativeUrl(body,link,options?.ctaLabel):undefined;
+          if(content&&assets[0]){
+           const asset=assets[0],media=await prepareWAMessageMedia(asset.kind==="IMAGE"?{image:asset.bytes,mimetype:asset.mime}:{video:asset.bytes,mimetype:asset.mime},{upload:socket.waUploadToServer,mediaUploadTimeoutMs:15000});
+           content.interactiveMessage!.header={hasMediaAttachment:true,imageMessage:media.imageMessage,videoMessage:media.videoMessage};
+          }
+         }else if(kind==="IMAGE"||kind==="VIDEO"){
+          const asset=assets.find(x=>x.kind===kind);if(asset)return reply(kind==="IMAGE"?{image:asset.bytes,mimetype:asset.mime,caption:body}:{video:asset.bytes,mimetype:asset.mime,caption:body});
+         }else if(kind==="CAROUSEL"&&assets.length>=2){
+          const cards=[];for(const [n,asset] of assets.entries()){
+           const media=await prepareWAMessageMedia(asset.kind==="IMAGE"?{image:asset.bytes,mimetype:asset.mime}:{video:asset.bytes,mimetype:asset.mime},{upload:socket.waUploadToServer,mediaUploadTimeoutMs:15000});
+           cards.push({header:{imageMessage:media.imageMessage,videoMessage:media.videoMessage},body:options?.cardTexts?.[n]??text.slice(0,160),url:options?.cardLinks?.[n]??link!,label:options?.cardLabels?.[n]});
+          }
+          content=nativeCarousel(body,cards);
+         }
+         if(!content)return reply(body);
+         requireThat(await this.officialSocket(s,socket,actor),"OFFICIAL_CHAT_NOT_CONNECTED");
+         const msg=generateWAMessageFromContent(peer,content,{userJid:socket.user?.id??peer});requireThat(msg.key.id&&msg.message,"RICH_PREPARATION_FAILED");this.rememberOutgoing(msg.key.id);
+         const nodes=nativeRelayNodes(content);await socket.relayMessage(peer,msg.message,{messageId:msg.key.id,...(nodes.length?{additionalNodes:nodes}:{})});return msg.key.id;
+        };
+        await this.onOfficialMessage?.({owner:actor,peer,eventId:m.key.id!,text:input,quoted:m.message?.extendedTextMessage?.contextInfo?.stanzaId??undefined,verifiedPhone:verifiedPhone??undefined,customer,reply,preview});
        })().catch(error=>logger.warn({connectionId:s.id,error:error instanceof Error?error.name:"UNKNOWN"},"MarkBot official conversation failed"));
        continue;
      }
@@ -429,7 +465,7 @@ export class ConnectionService {
  if(u.isNewLogin&&s.status==="WAITING"&&!s.resuming){s.pairingRestart=true;s.qr=null;s.code=null;}
  if(u.connection==="open")this.stopTimer(s);
  if(u.qr&&s.status==="WAITING"){s.qr=u.qr;if(s.phone&&!s.codeRequested){s.codeRequested=true;s.code=await socket.requestPairingCode(s.phone);s.qr=null}}
- if(u.connection==="open"){const jid=this.selfJid(s);requireThat(jid,"ACCOUNT_IDENTITY_UNAVAILABLE");if(this.allSessions().some(other=>other!==s&&other.status==="CONNECTED"&&this.selfJid(other)===jid)){s.status="FAILED";s.error="ACCOUNT_ALREADY_LINKED";await this.stop(s);return}await s.auth!.activate();const identity=hash(jid);s.lastIdentity=identity;const selected=await this.destinations.load(s.owner,identity);if(!this.current(s)||s.socket!==socket)return;s.selected=selected;if(!s.resuming&&!s.pairedConsentRecorded&&this.onPaired){try{await this.onPaired(this.actorFor(s),identity);s.pairedConsentRecorded=true;}catch{logger.warn({connectionId:s.id},"Pairing consent persistence failed");}}if(!this.current(s)||s.socket!==socket)return;s.status="CONNECTED";s.pairingRestart=false;s.qr=null;s.code=null;s.error=null;s.attempts=0;s.loadedAt=undefined;this.stopTimer(s);logger.warn({connectionId:s.id,status:s.status},"WhatsApp connection ready for MarkBot")}
+ if(u.connection==="open"){const jid=this.selfJid(s);requireThat(jid,"ACCOUNT_IDENTITY_UNAVAILABLE");if(this.allSessions().some(other=>other!==s&&other.status==="CONNECTED"&&this.selfJid(other)===jid)){s.status="FAILED";s.error="ACCOUNT_ALREADY_LINKED";await this.stop(s);return}await s.auth!.activate();const identity=hash(jid);s.lastIdentity=identity;const selected=await this.destinations.load(s.owner,identity);if(!this.current(s)||s.socket!==socket)return;s.selected=selected;if(!s.resuming&&!s.pairedConsentRecorded&&this.onPaired){try{const phone=await this.verifiedSocketPhone(s,socket);await this.onPaired(this.actorFor(s),identity,phone??undefined);s.pairedConsentRecorded=true;}catch{logger.warn({connectionId:s.id},"Pairing consent persistence failed");}}if(!this.current(s)||s.socket!==socket)return;s.status="CONNECTED";s.pairingRestart=false;s.qr=null;s.code=null;s.error=null;s.attempts=0;s.loadedAt=undefined;this.stopTimer(s);logger.warn({connectionId:s.id,status:s.status},"WhatsApp connection ready for MarkBot");if(this.onVerifiedConnected){try{const phone=await this.verifiedSocketPhone(s,socket);if(phone)await this.onVerifiedConnected(this.actorFor(s),phone);}catch{logger.warn({connectionId:s.id},"Verified customer account association deferred");}}}
  if(u.connection==="close"){
  s.socket=undefined;s.qr=null;s.code=null;s.groups.clear();s.selected.clear();const code=(u.lastDisconnect?.error as {output?:{statusCode?:number}}|undefined)?.output?.statusCode;s.lastDisconnectCode=code;s.lastDisconnectAt=Date.now();
  if(code===405)cachedWebVersion=undefined;

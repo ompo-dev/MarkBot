@@ -41,7 +41,7 @@ export function draftPreview(d:Draft,now:number){
 }
 export class SelfAssistant{
  private queues=new Map<string,{tail:Promise<void>,count:number}>();
- constructor(private m:Market,private c:ConnectionService,private provider:FlowProvider=defaultFlowProvider(),private checkout=new AiCheckout(m,c)){}
+ constructor(private m:Market,private c:ConnectionService,private provider:FlowProvider=defaultFlowProvider(),private checkout=new AiCheckout(m,c),private advertiserOnly=false){}
  async flush(){await this.checkout.flush()}
  private async advertiserMenu(a:Actor,i:string,hasDraft=false){
   return this.buttons(a,i,"O que deseja fazer no perfil anunciante?",[{label:"Criar anúncio",id:"MB_ADV_NEW"},{label:"Meus anúncios",id:"MB_ADV_LIST"},{label:"Meus dados",id:"MB_ADV_DATA"},...(hasDraft?[{label:"Retomar anúncio",id:"MB_ADV_RESUME"}]:[])],"ROOT");
@@ -119,6 +119,7 @@ export class SelfAssistant{
  }
  private async process(a:Actor,i:string,event:string,raw:string,quoted?:string,fromReaction=false,incomingMedia:MediaItem[]=[]){
  if(!await this.enabled(a,i)||!this.connected(a,i))return;
+ if(this.advertiserOnly&&/^(?:sou |quero ser |entrar como |perfil )?(?:admin|administrador|administradora|meus grupos|cadastrar grupos|gerenciar grupos|administrar grupos)[.!?]*$/i.test(norm(raw))){await this.reply(a,i,"Para administrar grupos e autorizar publicações, conecte seu próprio WhatsApp no painel. Para criar anúncios, não precisa conectar.");return;}
  const s=await one(this.m.db,"SELECT * FROM ai_self_sessions WHERE admin_id=$1 AND identity_hash=$2 AND expires_at>now()",[a.id,i]);
  const invoked=invocation(raw);if(!this.c.officialConversationChannel&&invoked===undefined&&!s&&!/^(?:sou|eu sou) (?:anunciante|admin(?:istrador)?)\b/.test(norm(raw)))return;
  if(fromReaction&&(!s||quoted!==s.last_reply_id))return;
@@ -138,6 +139,7 @@ export class SelfAssistant{
  const conversational=llmFirst()&&aiAvailable();
  let aiMode=aiAvailable()&&preference?.enabled===true;
  let role=(s?.flow_role??null) as "ADMIN"|"ADVERTISER"|null,step=s?.flow_step??(role==="ADVERTISER"?"ADV":role==="ADMIN"?"ADMIN":"ROOT"),d=(s?.draft??null) as Draft|null,ctx=(s?.flow_context??{}) as Record<string,any>,active=s?.active_campaign_id??null;
+ if(this.advertiserOnly){role="ADVERTISER";if(step==="ROOT"||step==="ADMIN")step="ADV";}
  step=recoverStep(role,step,!!d,ctx,!!active);if(step==="ROOT")role=null;
  if(conversational&&ctx.retryRequest&&/^(?:tentar novamente|tente novamente|tentar de novo|repita|retry)$/.test(q)){request=ctx.retryRequest;q=norm(request);}
  // Persist only draft-related metadata with the draft, not administrator selection or menus.
@@ -592,7 +594,7 @@ export class SelfAssistant{
    if(p.type==="CAMPAIGN"){active=/ID: ([0-9a-f-]{36})/i.exec(message)?.[1]??null;requireThat(active,"CAMPAIGN_NOT_CREATED");await this.m.db.query("INSERT INTO ai_checkout_intents(campaign_id,admin_id,identity_hash,max_cents,upfront) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",[active,a.id,i,p.campaign.budgetCents,!!p.upfront]);d=null;step="CAMPAIGN";await save(s.last_reply_id);if(p.upfront){const notice=await this.checkout.deliver(a,i,active);return show(notice,[opt("Ver Pix","MB_PIX"),...(notice.startsWith("QR e código de simulação")?[opt("Simular pagamento","MB_SIM_PAY")]:[])]);}return render("Pedido registrado.");}
    step="ADMIN";return render(message.replace(/\nID: [0-9a-f-]{36}/i,""));
   }
-  if(q==="mb_adv_new"||/^(?:criar (?:um )?anuncio|novo anuncio|nova campanha|quero anunciar|anunciar)$/.test(q)||invoked!==undefined&&/^(?:quero anunciar|quero divulgar|crie um anuncio)\b/.test(q)){role="ADVERTISER";if(d){step="RESUME";return render();}d=fresh();step="FORMATS";ctx={};if(aiMode&&invoked!==undefined&&/^(?:quero anunciar|quero divulgar|crie um anuncio)\s+\S/.test(q)){const proposal=await suggestText(this.provider,request,"",1800);if(!await this.enabled(a,i)||!this.connected(a,i))return;if(proposal){d.text=proposal;d.title=proposal.slice(0,120);}}return render();}
+  if(q==="mb_adv_new"||/^(?:(?:eu )?quero |gostaria de )?(?:criar (?:um )?anuncio|novo anuncio|nova campanha|anunciar)$/.test(q)||invoked!==undefined&&/^(?:quero anunciar|quero divulgar|crie um anuncio)\b/.test(q)){role="ADVERTISER";if(d){step="RESUME";return render();}d=fresh();step="FORMATS";ctx={};if(aiMode&&invoked!==undefined&&/^(?:quero anunciar|quero divulgar|crie um anuncio)\s+\S/.test(q)){const proposal=await suggestText(this.provider,request,"",1800);if(!await this.enabled(a,i)||!this.connected(a,i))return;if(proposal){d.text=proposal;d.title=proposal.slice(0,120);}}return render();}
   if(q==="mb_adv_list"||/^(?:meus anuncios|minhas campanhas)$/.test(q)){if(ctx.editSource)d=null;role="ADVERTISER";step="ADS";ctx={page:0};return render();}
   if(q==="mb_adv_data"||q==="meus dados"){role="ADVERTISER";step="DATA";return render();}
   if((q==="mb_adv_resume"||q==="retomar anuncio")&&d&&role==="ADVERTISER"){role="ADVERTISER";restoreDraftContext();step=nextCreative();if(step==="REVIEW"&&d.approvedCreativeKey===creativeKey())step=afterCreative();return render();}

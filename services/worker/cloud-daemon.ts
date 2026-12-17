@@ -18,6 +18,8 @@ import {cloudKey} from "../cloud-crypto";
 import {dashboardRevision,invalidateOnCommit,newDashboardRevision} from "../dashboard-cache";
 import {rpcRedis,rpcQueue,rpcAvatarQueue,rpcReady,rpcLock,serveRpcMessage} from "../cloud-rpc";
 import {OfficialAssistant,RedisOfficialConversations} from "../whatsapp-connector/official-assistant";
+import {OfficialCustomerIdentity} from "../whatsapp-connector/official-customer-identity";
+import {OfficialCustomerFlow} from "../whatsapp-connector/official-customer-flow";
 import {routeLinkedOfficial} from "../whatsapp-connector/linked-official";
 
 const env=process.env,url=env.REDIS_URL;
@@ -47,17 +49,24 @@ connector.onSelfMedia=undefined;connector.onSelfMediaBatch=undefined;
 const distributed=new DistributedAdmission(url);
 await distributed.connect();
 const officialStore=new RedisOfficialConversations(redis,cloudKey(env.MARKBOT_CLOUD_KEY,"official-conversations"));
+const customerIdentities=new OfficialCustomerIdentity(db,cloudKey(env.MARKBOT_CLOUD_KEY,"official-customer-identity"));
+// Reassociate previously paired numbers on daemon recovery as well as fresh
+// QR pairings; an old browser session must not strand pre-existing campaigns.
+connector.onVerifiedConnected=async(actor,phone)=>{await customerIdentities.attachPairedAdmin(actor,phone);};
+const customerFlow=new OfficialCustomerFlow(market,connector,customerIdentities);
 const officialAssistant=new OfficialAssistant(
  officialStore,
  async peer=>{await distributed.take("official:peer:"+peer,0.15,4);await distributed.take("official:global",0.25,5);},
- async owner=>!!(await all(db,"SELECT id FROM users WHERE id=$1 AND active=true AND role='ADMIN'",[owner])).length
+ async owner=>!!(await all(db,"SELECT id FROM users WHERE id=$1 AND active=true AND role='ADMIN'",[owner])).length,
+ undefined,
+ (input,request)=>customerFlow.receive(input,request)
 );
 connector.onOfficialMessage=async input=>{
  if(await routeLinkedOfficial(input,selfChat,officialStore,scope=>distributed.take("official:linked:"+scope,0.5,6)))return;
  await officialAssistant.receive(input);
 };
 const app=buildApp(market,connector,lease,selfChat,reads,jobs,new RequestSecurity(true),distributed);
-const pairing=new CloudPairing(db,connector,r=>app.handle(r),(scope,rate,burst)=>distributed.take(scope,rate,burst));
+const pairing=new CloudPairing(db,connector,r=>app.handle(r),(scope,rate,burst)=>distributed.take(scope,rate,burst),(actor,phone)=>customerIdentities.attachPairedAdmin(actor,phone).then(()=>{}));
 const handleRpc=async(request:Request)=>{
  const response=await pairing.handle(request);
  if(response.ok&&request.method!=="GET"&&new URL(request.url).pathname.startsWith("/v1/connector/whatsapp/")){
