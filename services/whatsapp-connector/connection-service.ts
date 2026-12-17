@@ -13,6 +13,7 @@ import {directAddress,selfAddresses,isSelfAddress,isFreshSelfMessage,allowSelfUp
 import {fetchGroupAvatar,type AvatarImage} from "./group-avatar";
 import {ownerPhoneMatches,ownWhatsAppLid,savedOwnerPhoneMatches} from "../owner-access";
 import {renderButtonPreview,type PreviewButton} from "./preview-image";
+import {BrazilPhone,verifiedBrazilPhone} from "../../packages/domain/brazil-phone";
 type Status="IDLE"|"WAITING"|"CONNECTED"|"RECONNECTING"|"DISCONNECTED"|"FAILED"|"PAUSED";
 type Session={id:string;storeKey?:string;owner:string;status:Status;qr:string|null;code:string|null;error:string|null;expiresAt:number;socket?:WASocket;timer?:ReturnType<typeof setTimeout>;auth?:Awaited<ReturnType<SessionStore["auth"]>>;attempts:number;lastDisconnectCode?:number;lastDisconnectAt?:number;selected:Map<string,Destination>;groups:Map<string,Destination>;phone?:string;codeRequested:boolean;loadedAt?:number;lastIdentity?:string;resuming?:boolean;pairingRestart?:boolean};
 type Factory=(auth:AuthenticationState)=>WASocket|Promise<WASocket>;
@@ -64,6 +65,18 @@ export class ConnectionService {
  private selfJid(s?:Session){return directAddress(s?.socket?.user?.id)}
  selfIdentity(a:Actor,connectionId?:string){this.admin(a);const s=this.pick(a.id,connectionId);const jid=s?.status==="CONNECTED"?this.selfJid(s):null;return jid?hash(jid):null}
  hasConnectedIdentity(a:Actor,identity:string){this.admin(a);return !!this.byIdentity(a.id,identity)}
+ async ownContactPhone(a:Actor,connectionId?:string){
+  this.admin(a);const s=this.pick(a.id,connectionId),socket=s?.socket;
+  requireThat(s?.status==="CONNECTED"&&socket,"SELF_CHAT_NOT_CONNECTED",409);
+  const user=socket.user;
+  let phone=verifiedBrazilPhone(user?.id?.endsWith("@s.whatsapp.net")?user.id:undefined)||verifiedBrazilPhone(user?.phoneNumber);
+  if(!phone){
+   const lid=ownWhatsAppLid(user),mapping=socket.signalRepository?.lidMapping;
+   if(lid&&mapping)try{const pn=await Promise.race([mapping.getPNForLID(lid),new Promise<null>(resolve=>setTimeout(()=>resolve(null),1800))]);phone=verifiedBrazilPhone(pn??undefined);}catch{}
+  }
+  requireThat(this.current(s)&&s.socket===socket&&s.status==="CONNECTED"&&phone,"SELF_CHAT_PHONE_UNAVAILABLE",409);
+  return phone;
+ }
  async hasVerifiedOwnerPhone(a:Actor,phone:string){
   if(a.role!=="ADMIN"||!/^\d{8,15}$/.test(phone))return false;
   for(const s of this.ownerMap(a.id)?.values()??[]){
@@ -223,6 +236,7 @@ export class ConnectionService {
  }
  private async stop(s:Session,logout=false){this.stopTimer(s);const socket=s.socket;s.socket=undefined;await s.auth?.close();if(socket){if(logout){try{await Promise.race([socket.logout(),new Promise((_,reject)=>setTimeout(()=>reject(new Error("TIMEOUT")),5000))])}catch{s.error="UNLINK_ON_PHONE"}}try{socket.end(undefined)}catch{}}s.qr=null;s.code=null;s.groups.clear();s.selected.clear()}
  async start(a:Actor,input:{consent:boolean;resume?:boolean;phone?:string;connectionId?:string}){this.admin(a);requireThat(this.enabled(),"LAB_DISABLED",403);requireThat(input.consent,"CONSENT_REQUIRED",403);
+ if(input.phone!==undefined){const phone=BrazilPhone.safeParse(input.phone);requireThat(phone.success,"INVALID_BRAZIL_PHONE",400);input={...input,phone:phone.data};}
  const map=this.ownerMap(a.id)??new Map<string,Session>();this.sessions.set(a.id,map);
  let cid=input.connectionId,storeKey:string|undefined;
  if(input.resume){

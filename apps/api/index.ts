@@ -2,6 +2,7 @@ import { Elysia } from "elysia";
 import {legalResponse} from "../web/seo/legal";
 import {BrazilianLocations} from "../../services/brazilian-locations";
 import { z } from "zod";
+import {BrazilPhone} from "../../packages/domain/brazil-phone";
 import { openDb, one, all } from "../../packages/db";
 import { Market, type Actor } from "../../packages/campaigns/market";
 import { DomainError, requireThat, hash, Category, Geo, Rules, GroupSettingsInput } from "../../packages/domain";
@@ -279,12 +280,17 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
     })
     .get("/v1/connector/whatsapp", async ({request}) => {const actor=await auth(request);return {...connector.status(actor),saved:await connector.hasSaved(actor),connections:await connector.list(actor)};})
     .get("/v1/connector/whatsapp/self", async ({request}) => selfChat.status(await auth(request)))
+    .get("/v1/connector/whatsapp/self/contact",async ({request,query})=>{
+      const a=await auth(request);
+      const phone=await connector.ownContactPhone(a,z.string().min(1).max(64).optional().parse(query.connectionId));
+      return new Response(null,{status:302,headers:{Location:"https://wa.me/"+phone+"?text=markbot","Cache-Control":"private, no-store","Referrer-Policy":"no-referrer"}});
+    })
     .get("/v1/connector/whatsapp/self/metrics", async ({request}) => selfChat.metrics(await auth(request)))
     .post("/v1/connector/whatsapp/self/consent", async ({request,body}) => {const b=z.object({enabled:z.boolean(),connectionId:z.string().min(1).max(64).optional()}).strict().parse(body);return command(request,b,a=>selfChat.consent(a,b.enabled,b.connectionId));})
     .post("/v1/connector/whatsapp/self/test", async ({request}) => command(request,null,a=>selfChat.test(a)))
     .post("/v1/connector/whatsapp/self/rich-test", async ({request,body}) => {const b=z.object({format:z.enum(["BUTTONS","LIST","CTA","CAROUSEL"]),variant:z.enum(["NATIVE","CARD","TEXT"]).default("NATIVE")}).strict().parse(body);return command(request,b,a=>selfChat.richTest(a,b.format,b.variant))})
     .post("/v1/connector/whatsapp/self/native-consent", async ({request,body}) => command(request,body,a=>selfChat.nativeConsent(a,z.object({enabled:z.boolean()}).strict().parse(body).enabled)))
-    .post("/v1/connector/whatsapp/link", async ({request,body}) => command(request,body,async a=>{const result=await connector.start(a,z.object({consent:z.literal(true),resume:z.boolean().optional(),phone:z.string().regex(/^\d{8,15}$/).optional(),connectionId:z.string().min(1).max(64).optional()}).strict().parse(body));return {...result,code:null};}))
+    .post("/v1/connector/whatsapp/link", async ({request,body}) => command(request,body,async a=>{const result=await connector.start(a,z.object({consent:z.literal(true),resume:z.boolean().optional(),phone:BrazilPhone.optional(),connectionId:z.string().min(1).max(64).optional()}).strict().parse(body));return {...result,code:null};}))
     .get("/v1/connector/whatsapp/qr", async ({request,query}) => connector.qrImage(await auth(request),typeof query.connectionId==="string"?query.connectionId:undefined))
     .get("/v1/connector/whatsapp/groups", async ({request,query}) => connector.groups(await auth(request),typeof query.connectionId==="string"?query.connectionId:undefined))
     .get("/v1/connector/whatsapp/groups/:id/avatar", async ({request,params,query}) => connector.groupAvatar(await auth(request),sid.parse(params.id),typeof query.connectionId==="string"?query.connectionId:undefined))

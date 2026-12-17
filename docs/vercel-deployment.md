@@ -90,9 +90,12 @@ Web group settings no longer expose minimum payout, exclusivity, extra
 review or automatic approval. Saving through this endpoint writes neutral
 values for these options and requires manual approval. Historical rule
 versions and other enrollment workflows are preserved.
-MARKBOT_CONTACT_PHONE configures the public wa.me link at the top of the
-marketplace. It is intentionally separate from the authorization setting.
-The link opens a chat; it does not enable automated replies to third parties.
+The marketplace contact opens the connected user's own chat through an
+authenticated, non-cacheable redirect. The destination comes from the
+verified WhatsApp session (including PN/LID mapping), never from the
+pairing input or a global number. Without a connected account it is disabled.
+MARKBOT_CONTACT_PHONE is separate and remains an optional legal contact.
+Pairing by phone uses Brazilian numbers (+55) validated at both boundaries.
 
 Advertiser chart series aggregate campaign creation and first recorded
 publication events by Sao Paulo date over the last 30 days. The reach

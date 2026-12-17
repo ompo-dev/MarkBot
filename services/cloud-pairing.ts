@@ -1,5 +1,6 @@
 import {randomBytes} from "node:crypto";
 import {z} from "zod";
+import {BrazilPhone} from "../packages/domain/brazil-phone";
 import {id,hash,DomainError} from "../packages/domain";
 import {one,type Database} from "../packages/db";
 import type {Actor} from "../packages/campaigns/market";
@@ -8,7 +9,7 @@ import {checkJsonShape,readBoundedBody,RequestSecurity} from "./request-security
 import {anonymousConnector,cloudUnavailable} from "./cloud-rpc";
 
 const root="/v1/connector/whatsapp",cookieName="__Host-markbot_cloud";
-const pairBody=z.object({consent:z.literal(true),phone:z.string().regex(/^\d{8,15}$/).optional(),resume:z.literal(false).optional()}).strict();
+const pairBody=z.object({consent:z.literal(true),phone:BrazilPhone.optional(),resume:z.literal(false).optional()}).strict();
 const pendingRoutes=new Set(["GET "+root,"GET "+root+"/qr","POST "+root+"/link","POST "+root+"/cancel"]);
 const cookie=(token:string,maxAge=604800)=>cookieName+"="+token+"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age="+maxAge;
 const readCookie=(request:Request)=>request.headers.get("cookie")?.match(/(?:^|;\s*)__Host-markbot_cloud=([a-f0-9]{64})(?:;|$)/)?.[1];

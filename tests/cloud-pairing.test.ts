@@ -43,14 +43,17 @@ test("cloud pairing grants no private access before QR approval and restores an 
  try{
   const initial=await gateway.handle(request(root));expect(await initial.json()).toMatchObject({enabled:true,status:"IDLE",connections:[]});
   expect((await gateway.handle(request(root+"/qr"))).status).toBe(401);
+  expect((await gateway.handle(request(root+"/self/contact"))).status).toBe(401);
   expect((await gateway.handle(request("/v1/me"))).status).toBe(401);
   expect((await gateway.handle(request(root+"/link","POST",undefined,{consent:false}))).status).toBe(400);
+  expect((await gateway.handle(request(root+"/link","POST",undefined,{consent:true,phone:"+1 202 555 0100"}))).status).toBe(400);
   await expect(gateway.handle(request(root+"/link","POST",undefined,{consent:true},"https://other.invalid"))).rejects.toThrow("CROSS_ORIGIN_FORBIDDEN");
   const link=await gateway.handle(request(root+"/link","POST",undefined,{consent:true}));
   expect(link.status).toBe(200);const linked=await link.json() as {id:string;status:string};expect(linked.status).toBe("WAITING");
   const cookie=link.headers.get("set-cookie")!;expect(cookie).toContain("HttpOnly");expect(cookie).toContain("Secure");expect(cookie).toContain("SameSite=Strict");
   const browser=cookie.split(";")[0],token=browser.split("=")[1];
   expect((await gateway.handle(request("/v1/me","GET",browser))).status).toBe(401);
+  expect((await gateway.handle(request(root+"/self/contact","GET",browser))).status).toBe(401);
   await expect(market.actor(token)).rejects.toThrow("UNAUTHORIZED");
   const row=await one(db,"SELECT id,name,role,active FROM users WHERE token_hash=$1",[hash(token)]);expect(row.active).toBe(false);
   const actor={id:row.id,name:row.name,role:"ADMIN"} as Actor;
@@ -69,6 +72,12 @@ test("cloud pairing grants no private access before QR approval and restores an 
   expect((await gateway.handle(request(root,"GET",browser))).status).toBe(200);
   expect((await gateway.handle(request("/v1/me","GET",browser))).status).toBe(200);
   expect((await market.actor(token)).id).toBe(actor.id);
+  const contact=await gateway.handle(request(root+"/self/contact?connectionId="+linked.id,"GET",browser));
+  expect(contact.status).toBe(302);expect(contact.headers.get("location")).toBe("https://wa.me/5551987651234?text=markbot");
+  expect(contact.headers.get("cache-control")).toContain("no-store");
+  expect((await gateway.handle(request(root+"/self/contact?connectionId="+randomUUID(),"GET",browser))).status).toBe(409);
+  const outsider=await market.createUser("Other fixture","ADMIN",undefined,new Date(Date.now()+60000).toISOString());
+  expect((await gateway.handle(request(root+"/self/contact?connectionId="+linked.id,"GET","__Host-markbot_cloud="+outsider.token))).status).toBe(409);
   expect(await connector.hasVerifiedOwnerPhone(actor,"5551987651234")).toBe(true);
   expect(await connector.hasVerifiedOwnerPhone(actor,"5551987651235")).toBe(false);
   expect(await connector.hasVerifiedOwnerPhone({...actor,id:randomUUID()},"5551987651234")).toBe(false);
@@ -88,6 +97,7 @@ test("cloud pairing grants no private access before QR approval and restores an 
   const wrong=new SessionStore("unused",new PostgresSessionStorage(db,randomBytes(32)));
   await expect(wrong.load(actor.id,linked.id)).rejects.toThrow();
   await connector.pause(actor,linked.id);
+  expect((await gateway.handle(request(root+"/self/contact?connectionId="+linked.id,"GET",browser))).status).toBe(409);
   expect(await storage.resumable(actor.id)).toEqual([]);
   expect(await storage.list(actor.id)).toEqual([linked.id]);
   await connector.close();connector=create();gateway=pairing();

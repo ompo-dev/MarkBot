@@ -25,6 +25,12 @@ link=replace(link,'<QrCode value={qr()} size={196} label={t("connector.whatsapp.
 link=replace(link,'const [choice, setChoice] = createSignal<WhatsAppOrchestratorChoice | null>(null);','const [choice, setChoice] = createSignal<WhatsAppOrchestratorChoice | null>(null);\n  const [consent,setConsent]=createSignal(false);');
 link=replace(link,'setChoice(props.models?.initial ?? null);','setChoice(props.models?.initial ?? null);\n      setConsent(false);');
 link=replace(link,'const submit = () => {','const submit = () => {\n    if(!consent())return;');
+link=replace(link,'method: "qr", phone: "",','method: "qr", phone: "+55",');
+link=replace(link,'draft.phone = "";','draft.phone = "+55";');
+link=replace(link,'draft.phone = phone;','draft.phone = formatBrazilPhoneInput(phone);');
+link=replace(link,'description={t("connector.whatsapp.phoneDescription")}','description="Brasil (+55). Digite o DDD e o número."');
+link=replace(link,'error={props.invalid ? t("connector.whatsapp.phoneInvalid") : undefined}','error={props.invalid ? BRAZIL_PHONE_ERROR : undefined}');
+link=replace(link,'autoComplete="tel"','autoComplete="tel" placeholder="+55 (51) 99999-9999"');
 link=replace(link,'<Button type="submit" size="sm" loading={props.busy}>','<Button type="submit" size="sm" loading={props.busy} disabled={!consent()}>');
 link=replace(link,'disabled={props.busy}\n            onOwnNumber=', 'disabled={props.busy}\n            consent={consent()} onConsent={setConsent}\n            onOwnNumber=');
 link=replace(link,'onOwnNumber: (ownNumber: boolean) => void;','consent:boolean; onConsent:(value:boolean)=>void;\n  onOwnNumber: (ownNumber: boolean) => void;');
@@ -34,11 +40,30 @@ link=replace(link,'<ChannelOrchestratorStep\n            text={WHATSAPP_TEXT}\n 
 let channelParts=extract(channel,["channelRowKind","ChannelPage","ChannelConnectionRow","ChannelDisconnectDialog"]);
 channelParts=replace(channelParts,'className="channel-page"','className="channel-page whatsapp-integration-page"');
 channelParts=replace(channelParts,'            confirm\n','');
+channelParts=replace(channelParts,`      danger={
+        <Show when={setUp()}>
+          <DangerZone
+            title={t(props.text.disconnectAllTitle)}
+            description={props.disconnectAllSummary}
+            action={t(props.text.disconnect)}
+            busy={props.busy}
+            onAction={props.onDisconnectAll}
+          />
+        </Show>
+      }
+`,'');
+channelParts=replace(channelParts,'          <Match when={kind() === "live"}>{action(t(props.text.pause), () => props.onSetEnabled(false))}</Match>\n','');
 let panel=extract(whatsapp,["WHATSAPP_HOST_TEXT","STATE_HELP","WhatsAppIntegrationPanel"]);
 // Single-account MarkBot: keep the original screen and its rows, replacing only unsupported slots.
 panel=replace(panel,'const orchestrator = () => whatsappOrchestrator(props.connections, props.agents);','const orchestrator = () => null;');
 panel=replace(panel,'state={whatsappIntegrationState(props.connections, props.agents, props.loadError)}','state={props.state}');
 panel=replace(panel,'onDisconnectAll={props.onDisconnectAll}','onDisconnectAll={() => setDisconnecting(props.connections[0] ?? null)}');
+panel=replace(panel,'onConnect={() => openDialog("number")}',`onConnect={() => openDialog("number")}
+      headerAction={
+        <Button type="button" size="sm" variant="outline" disabled={props.busy} onClick={() => openDialog("number")}>
+          Adicionar número
+        </Button>
+      }`);
 panel=replace(panel,'disconnectAllSummary={disconnectAllSummary()}','disconnectAllSummary="Encerra a sessão vinculada. Campanhas e registros comerciais são preservados."');
 const numberActionsStart=panel.indexOf('            actions={');
 const numberActionsEnd=panel.indexOf('          >\n            <ItemGroup',numberActionsStart);
@@ -47,7 +72,7 @@ panel=panel.slice(0,numberActionsStart)+panel.slice(numberActionsEnd);
 const switchStart=panel.indexOf('                    <Show when={account(connection.workspaceId)}>');
 const switchEnd=panel.indexOf('                    </Show>',switchStart);
 if(switchStart<0||switchEnd<0)throw Error("Original account row changed");
-panel=panel.slice(0,switchStart)+`                    <Item className="settings-modal-row"><ItemContent><ItemTitle>Número pessoal</ItemTitle><ItemDescription>O MarkBot responde no seu próprio chat. Apenas uma conta pessoal por sessão.</ItemDescription></ItemContent></Item>
+panel=panel.slice(0,switchStart)+`                    <Item className="settings-modal-row"><ItemContent><ItemTitle>Número pessoal</ItemTitle><ItemDescription>O MarkBot responde no seu próprio chat. Você pode vincular múltiplos números nesta sessão.</ItemDescription></ItemContent></Item>
 `+panel.slice(switchEnd+'                    </Show>'.length);
 const extraStart=panel.indexOf('          <ChannelOrchestratorSection'),extraEnd=panel.indexOf('        </>\n      }',extraStart);
 if(extraStart<0||extraEnd<0)throw Error("Original channel sections changed");
@@ -68,10 +93,10 @@ import {Button,CopyButton,Checkbox,Field,Input,Item,ItemActions,ItemContent,Item
 import {IntegrationPage,DangerZone,LogoTile,WizardDialog,Stepper} from "./johnbot/src/features/settings/IntegrationLayout";
 import {WhatsAppMark as WhatsAppTile} from "./johnbot/src/features/settings/brand-marks";
 import {SettingsDialogShell} from "./johnbot/src/features/settings/SettingsDialogShell";
+import {parseBrazilPhone as parseWhatsAppPhoneNumber,formatBrazilPhoneInput,BRAZIL_PHONE_ERROR} from "../../packages/domain/brazil-phone";
 export {SettingsDialogShell};
 function useText(){const value=originalText();const overrides:Record<string,string>={"connector.whatsapp.description":"Seu próprio chat e os grupos administrados no WhatsApp","connector.whatsapp.ownNumberNote":"Seu chat Mensagem para você mesmo e os destinos administrados.","connector.whatsapp.kindPersonalDescription":"O MarkBot responde apenas no seu próprio chat.","connector.whatsapp.removeEffectKept":"As campanhas e os registros comerciais permanecem no MarkBot.","markbot.paused":"Pausado","markbot.reconnecting":"Reconectando","markbot.reconnect":"Reconexão necessária","markbot.waiting":"Aguardando conexão"};return {...value,t:(key:any,params?:any)=>overrides[key]??String(value.t(key,params)).replace(/johnbot|openbot/gi,"MarkBot")};}
-function parseWhatsAppPhoneNumber(value:string){const digits=value.replace(/\\D/g,"");return /^\\d{8,15}$/.test(digits)?digits:null;}
 function messagingStateUnknown(props:any){return !!props.loadError&&!props.connections.length;}
 `;
-await writeFile("apps/web/johnbot-screens.tsx",imports+extract(whatsapp,["WHATSAPP_TEXT"]).replace("const WHATSAPP_TEXT","export const WHATSAPP_TEXT")+"\n"+channelParts+"\n"+link+"\n"+panel+"\n"+pageFrame+"\n"+information+"\n");
+await writeFile("apps/web/johnbot-screens.tsx",(imports+extract(whatsapp,["WHATSAPP_TEXT"]).replace("const WHATSAPP_TEXT","export const WHATSAPP_TEXT")+"\n"+channelParts+"\n"+link+"\n"+panel+"\n"+pageFrame+"\n"+information+"\n").replace(/^[ \t]+$/gm,""));
 console.log("Original channel page, number row, disconnect dialog, WhatsApp wizard and settings frame adapted.");

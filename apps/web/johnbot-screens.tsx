@@ -6,9 +6,9 @@ import {Button,CopyButton,Checkbox,Field,Input,Item,ItemActions,ItemContent,Item
 import {IntegrationPage,DangerZone,LogoTile,WizardDialog,Stepper} from "./johnbot/src/features/settings/IntegrationLayout";
 import {WhatsAppMark as WhatsAppTile} from "./johnbot/src/features/settings/brand-marks";
 import {SettingsDialogShell} from "./johnbot/src/features/settings/SettingsDialogShell";
+import {parseBrazilPhone as parseWhatsAppPhoneNumber,formatBrazilPhoneInput,BRAZIL_PHONE_ERROR} from "../../packages/domain/brazil-phone";
 export {SettingsDialogShell};
 function useText(){const value=originalText();const overrides:Record<string,string>={"connector.whatsapp.description":"Seu próprio chat e os grupos administrados no WhatsApp","connector.whatsapp.ownNumberNote":"Seu chat Mensagem para você mesmo e os destinos administrados.","connector.whatsapp.kindPersonalDescription":"O MarkBot responde apenas no seu próprio chat.","connector.whatsapp.removeEffectKept":"As campanhas e os registros comerciais permanecem no MarkBot.","markbot.paused":"Pausado","markbot.reconnecting":"Reconectando","markbot.reconnect":"Reconexão necessária","markbot.waiting":"Aguardando conexão"};return {...value,t:(key:any,params?:any)=>overrides[key]??String(value.t(key,params)).replace(/johnbot|openbot/gi,"MarkBot")};}
-function parseWhatsAppPhoneNumber(value:string){const digits=value.replace(/\D/g,"");return /^\d{8,15}$/.test(digits)?digits:null;}
 function messagingStateUnknown(props:any){return !!props.loadError&&!props.connections.length;}
 export const WHATSAPP_TEXT = {
   title: "connector.whatsapp.title",
@@ -294,7 +294,7 @@ export function WhatsAppLinkDialog(props: {
     invalid: boolean;
     /** True until the user starts a link, and again after Try again. */
     choosing: boolean;
-  }>({ ownNumber: true, method: "qr", phone: "", invalid: false, choosing: true });
+  }>({ ownNumber: true, method: "qr", phone: "+55", invalid: false, choosing: true });
   const [choice, setChoice] = createSignal<WhatsAppOrchestratorChoice | null>(null);
   const [consent,setConsent]=createSignal(false);
   createEffect(
@@ -306,7 +306,7 @@ export function WhatsAppLinkDialog(props: {
       setForm((draft) => {
         draft.ownNumber = true;
         draft.method = "qr";
-        draft.phone = "";
+        draft.phone = "+55";
         draft.invalid = false;
         draft.choosing = !running;
       });
@@ -464,7 +464,7 @@ export function WhatsAppLinkDialog(props: {
             }
             onPhone={(phone) =>
               setForm((draft) => {
-                draft.phone = phone;
+                draft.phone = formatBrazilPhoneInput(phone);
                 draft.invalid = false;
               })
             }
@@ -578,13 +578,13 @@ function LinkChoice(props: {
       <Show when={props.method === "code"}>
         <Field
           label={t("connector.whatsapp.phoneLabel")}
-          description={t("connector.whatsapp.phoneDescription")}
-          error={props.invalid ? t("connector.whatsapp.phoneInvalid") : undefined}
+          description="Brasil (+55). Digite o DDD e o número."
+          error={props.invalid ? BRAZIL_PHONE_ERROR : undefined}
           required
         >
           <Input
             type="tel"
-            autoComplete="tel"
+            autoComplete="tel" placeholder="+55 (51) 99999-9999"
             value={props.phone}
             disabled={props.disabled}
             onValueChange={props.onPhone}

@@ -8,12 +8,11 @@ try{
  page.on("pageerror",e=>errors.push(e.message));
  let owner=false;
  await page.route("**/v1/**",r=>r.fulfill({status:200,contentType:"application/json",body:JSON.stringify(new URL(r.request().url()).pathname==="/v1/dashboard/capabilities"?{owner}:{status:"IDLE",enabled:true,connections:[]})}));
- await page.route("http://127.0.0.1:39002/",async r=>{const response=await r.fetch();const html=(await response.text()).replace("</head>",'<meta name="markbot-contact-phone" content="15550100000"></head>');await r.fulfill({response,body:html});});
  await page.goto("http://127.0.0.1:39002");
  await page.getByRole("checkbox",{name:"Dados mock"}).check();
  assert.equal(await page.getByRole("tab",{name:"Owner",exact:true}).count(),0);
- const contact=page.getByRole("link",{name:"Abrir WhatsApp"});
- assert.equal(await contact.getAttribute("href"),"https://wa.me/15550100000?text=markbot");
+ assert.equal(await page.getByRole("link",{name:"Abrir WhatsApp"}).count(),0);
+ assert.equal(await page.getByRole("button",{name:"Abrir WhatsApp"}).isDisabled(),true);
  assert.equal(await page.locator(".mb-workspace-marketplace .mb-contact").count(),1);
  await page.getByRole("tab",{name:"Anunciante",exact:true}).click();
  await page.locator(".mb-stat .recharts-surface").first().waitFor();

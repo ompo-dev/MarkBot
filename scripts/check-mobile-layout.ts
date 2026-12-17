@@ -15,7 +15,6 @@ try{
   page.setDefaultTimeout(10000);
   page.on("pageerror",e=>failures.push(width+": "+e.message));
   await page.route("**/v1/**",r=>r.fulfill({status:200,contentType:"application/json",body:JSON.stringify(new URL(r.request().url()).pathname==="/v1/dashboard/capabilities"?{owner:true}:{status:"IDLE",enabled:true,connections:[]})}));
-  await page.route(root+"/",async r=>{const response=await r.fetch();const html=(await response.text()).replace("</head>",'<meta name="markbot-contact-phone" content="15550100000"></head>');await r.fulfill({response,body:html});});
   await page.goto(root);
   await page.getByRole("button",{name:"Vincular WhatsApp",exact:true}).waitFor();
   async function check(name:string,selector:string){
