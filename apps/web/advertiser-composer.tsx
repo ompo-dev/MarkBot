@@ -189,6 +189,7 @@ export function AdvertiserComposer({api,categories,onClose,onCreated}:{api:Api;c
   const [format,setFormat]=useState<AdFormat>("TEXT"),[geo,setGeo]=useState<CampaignGeo>({});
   const [date,setDate]=useState(""),[hour,setHour]=useState(""),[reach,setReach]=useState("1000"),[budget,setBudget]=useState("");
   const [link,setLink]=useState(""),[cta,setCta]=useState("");
+  const [ctaType,setCtaType]=useState<"URL"|"COPY">("URL"),[copyCode,setCopyCode]=useState("");
   const [options,setOptions]=useState<Record<keyof typeof actionLimits,ActionOption[]>>({
     BUTTONS:[{id:0,text:""}],LIST:[{id:0,text:""}],
   });
@@ -216,7 +217,7 @@ export function AdvertiserComposer({api,categories,onClose,onCreated}:{api:Api;c
   const categoryOptions=Object.entries(categories).map(([value,label])=>({value,label}));
   const creative:CreativePreview={
     text, presentation:format,
-    ...(format==="CTA"?{link:link.trim()||undefined,ctaLabel:cta.trim()||undefined}:{}),
+    ...(format==="CTA"?{...(ctaType==="COPY"?{ctaCopyCode:copyCode.trim()?copyCode:undefined}:{link:link.trim()||undefined}),ctaLabel:cta.trim()||(ctaType==="COPY"?"Copiar código":undefined)}:{}),
     ...(actions?{actions}:{}),
     ...(format==="CAROUSEL"?{format:"CAROUSEL",cardTexts:cards.map(card=>card.text),cardLinks:cards.map(card=>card.link.trim()),cardLabels:cards.map(card=>card.label.trim()||"Ver detalhes")}:{}),
     media:assets,
@@ -269,6 +270,7 @@ export function AdvertiserComposer({api,categories,onClose,onCreated}:{api:Api;c
       if(!category)throw Error("Selecione uma categoria para a campanha.");
       if(!(Date.parse(scheduledAt)>Date.now()+minimumNoticeMs))throw Error("BOOKING_CUTOFF");
       if(!priceKey)throw Error(reachMessage);
+      if(format==="CTA"&&ctaType==="COPY"&&!copyCode.trim())throw Error("Informe o conteúdo que o botão deve copiar.");
       if(actions&&limits&&(!actions.length||actions.length>limits.count||new Set(actions).size!==actions.length||actions.some(action=>action.length>limits.length)))throw Error("Informe de 1 a "+limits.count+" opções diferentes, com até "+limits.length+" caracteres cada.");
       const attachments=format==="CAROUSEL"?cards.map(card=>card.file):wantsMedia&&file?[file]:[];
       if(format==="CAROUSEL"&&(attachments.some(item=>!item)||new Set(attachments.map(item=>item?.type.startsWith("video/"))).size!==1))throw Error("Preencha os cartões com imagens ou vídeos do mesmo tipo.");
@@ -337,10 +339,17 @@ export function AdvertiserComposer({api,categories,onClose,onCreated}:{api:Api;c
           </div>)}
           <Text as="p" tone="muted" variant="caption">Até {limits.count} opções com {limits.length} caracteres cada.</Text>
         </fieldset>}
-        {format==="CTA"&&<div className="mb-compose-fields">
-          <Field label="Link HTTPS"><input type="url" pattern="https://.+" required value={link} onChange={e=>setLink(e.target.value)}/></Field>
-          <Field label="Texto do botão" optional><input maxLength={20} placeholder="Abrir site" value={cta} onChange={e=>setCta(e.target.value)}/></Field>
-        </div>}
+        {format==="CTA"&&<fieldset>
+          <legend>Personalização do botão</legend>
+          <Field label="Tipo de botão">{labelId=><SearchSelect aria-labelledby={labelId}
+            options={["URL","COPY"] as const} value={ctaType} optionValue={v=>v}
+            label={v=>v==="URL"?"Abrir link":"Copiar e colar"} onChange={v=>{if(v!==ctaType){setCtaType(v);setCta("");}}} disabled={busy}/>}</Field>
+          <Field label="Texto do botão" optional><input maxLength={20} placeholder={ctaType==="COPY"?"Copiar código":"Abrir site"} value={cta} onChange={e=>setCta(e.target.value)}/></Field>
+          {ctaType==="URL"?<Field label="Link HTTPS"><input type="url" pattern="https://.+" required value={link} onChange={e=>setLink(e.target.value)}/></Field>:<>
+            <Field label="Conteúdo para copiar"><textarea required rows={3} maxLength={2048} placeholder="Ex.: VERAO20" value={copyCode} onChange={e=>setCopyCode(e.target.value)}/></Field>
+            <Text as="p" tone="muted" variant="caption">O destinatário poderá copiar exatamente este conteúdo, como um cupom ou código Pix. Não inclua senhas ou dados privados.</Text>
+          </>}
+        </fieldset>}
         {["IMAGE","VIDEO"].includes(format)||format==="CTA"&&!cloud?<Field key={format} label={format==="CTA"?"Mídia":format==="IMAGE"?"Imagem JPG ou PNG":"Vídeo MP4"} optional={format==="CTA"}><input type="file" required={format!=="CTA"} accept={format==="IMAGE"?"image/jpeg,image/png":format==="VIDEO"?"video/mp4":"image/jpeg,image/png,video/mp4"} onChange={e=>setFile(e.target.files?.[0]??null)}/></Field>:null}
         {format==="CAROUSEL"&&<fieldset>
           <legend>Cartões do carrossel</legend>

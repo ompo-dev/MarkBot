@@ -6,7 +6,7 @@ export const adContracts:Record<AdFormat,string[]>={
  TEXT:["text"],IMAGE:["text","image"],VIDEO:["text","video"],
  BUTTONS:["text","actions (1–3 labels, max 20 characters)"],
  LIST:["text","actions (1–10 labels, max 24 characters)"],
- CTA:["text","link (HTTPS)"],CAROUSEL:["carouselCount (2–5)","cardTexts (max 160 characters each)","media (one per card, same type)","cardLinks (HTTPS, one per card)","cardLabels (button text, max 20 characters each)"]
+ CTA:["text","link (HTTPS) or explicitly supplied copy code"],CAROUSEL:["carouselCount (2–5)","cardTexts (max 160 characters each)","media (one per card, same type)","cardLinks (HTTPS, one per card)","cardLabels (button text, max 20 characters each)"]
 };
 export const adSchemaGuide=formats.map(f=>({id:f.id,label:f.label,required:adContracts[f.id]}));
 // A native CTA carries its own destination. Keep distinct URLs in the copy.
@@ -28,7 +28,7 @@ export function withoutCtaUrl(text:string,link:string):string{
  return lines.join("\n").replace(/\n{3,}/g,"\n\n").trim();
 }
 type CreativeFields={
- adFormat?:AdFormat|null;text?:string;link?:string|null;media?:{kind:string}[];actions?:string[];
+ adFormat?:AdFormat|null;text?:string;link?:string|null;ctaCopyCode?:string;media?:{kind:string}[];actions?:string[];
  carouselCount?:number;cardTexts?:string[];cardLinks?:string[];cardLabels?:string[]
 };
 export function nextCreativeField(d:CreativeFields|null,expectedMedia?:string,requireCardLabels=false):{step:string;card?:number}{
@@ -49,7 +49,7 @@ export function nextCreativeField(d:CreativeFields|null,expectedMedia?:string,re
  if(!d.text)return {step:"TEXT"};
  const kind=d.adFormat==="IMAGE"||d.adFormat==="VIDEO"?d.adFormat:d.adFormat==="CTA"?expectedMedia:undefined;
  if(kind&&(media.length!==1||media[0]?.kind!==kind))return {step:"MEDIA"};
- if(d.adFormat==="CTA"&&!d.link)return {step:"LINK"};
+ if(d.adFormat==="CTA"&&!d.link&&!d.ctaCopyCode)return {step:"LINK"};
  if((d.adFormat==="BUTTONS"||d.adFormat==="LIST")&&!d.actions?.length)return {step:"ACTIONS"};
  return {step:"REVIEW"};
 }

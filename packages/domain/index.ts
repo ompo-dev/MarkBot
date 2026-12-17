@@ -83,6 +83,7 @@ export const Creative = z
     cardLinks:z.array(z.url({protocol:/^https$/}).refine(s=>{const u=new URL(s);return !u.username&&!u.password},"INVALID_LINK")).min(2).max(5).optional(),
     cardLabels:z.array(z.string().trim().min(1).max(20)).min(2).max(5).optional(),
     ctaLabel:z.string().trim().min(1).max(20).optional(),
+    ctaCopyCode:z.string().min(1).max(2048).refine(s=>s.trim().length>0,"INVALID_COPY_CODE").optional(),
   })
   .strict()
   .refine(x=>new Set(x.media.map(m=>m.ref)).size===x.media.length,"MEDIA_DUPLICADA")
@@ -92,7 +93,8 @@ export const Creative = z
   .refine(x=>!x.cardLabels||x.format==="CAROUSEL"&&x.cardLabels.length===x.media.length,"INVALID_CARD_LABELS")
   .refine(x=>x.presentation!=="IMAGE"||x.media.some(m=>m.kind==="IMAGE"),"IMAGE_REQUIRED")
   .refine(x=>x.presentation!=="VIDEO"||x.media.some(m=>m.kind==="VIDEO"),"VIDEO_REQUIRED")
-  .refine(x=>x.presentation!=="CTA"||!!x.link,"LINK_REQUIRED")
+  .refine(x=>!x.ctaCopyCode||x.presentation==="CTA"&&!x.link&&x.format!=="CAROUSEL","INVALID_COPY_ACTION")
+  .refine(x=>x.presentation!=="CTA"||!!x.link||!!x.ctaCopyCode,"CTA_DESTINATION_REQUIRED")
   .refine(x=>x.presentation!=="CAROUSEL"||x.format==="CAROUSEL","CAROUSEL_FORMAT_REQUIRED")
   .refine(x=>x.format!=="CAROUSEL"||x.media.length>=2&&x.media.length<=5&&x.media.every(m=>m.kind===x.media[0].kind)&&(!!x.link||!!x.cardLinks),"CAROUSEL_REQUIRES_MEDIA_AND_LINK");
 export type Creative = z.infer<typeof Creative>;

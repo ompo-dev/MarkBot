@@ -52,6 +52,11 @@ test("native CTA preview relays an interactive button with the original image",a
   const bytes=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aG0kAAAAASUVORK5CYII=","base64");
   await c.previewCreative(a,c.selfIdentity(a)!,"CTA","Promoção especial!","https://instagram.com/loja",[{kind:"IMAGE",bytes,mime:"image/png"}],"",{ctaLabel:"Comprar agora"});
   expect(relayed).toHaveLength(1);const msg=relayed[0].interactiveMessage;expect(msg.header.hasMediaAttachment).toBe(true);expect(msg.header.imageMessage).toBeTruthy();expect(msg.body.text).toBe("Promoção especial!");expect(msg.nativeFlowMessage.buttons[0].name).toBe("cta_url");expect(JSON.parse(msg.nativeFlowMessage.buttons[0].buttonParamsJson)).toMatchObject({display_text:"Comprar agora",url:"https://instagram.com/loja"});
+  await c.previewCreative(a,c.selfIdentity(a)!,"CTA","Cupom",undefined,[],"",{ctaLabel:"Copiar cupom",ctaCopyCode:"AB-123\n  CD"});
+  expect(relayed).toHaveLength(2);
+  const button=relayed[1].interactiveMessage.nativeFlowMessage.buttons[0];
+  expect(button.name).toBe("cta_copy");
+  expect(JSON.parse(button.buttonParamsJson)).toEqual({display_text:"Copiar cupom",copy_code:"AB-123\n  CD"});
  }finally{await c.close();await rm(root,{recursive:true,force:true})}
 });
 async function until(fn:()=>boolean,timeoutMs=2000){const deadline=Date.now()+timeoutMs;while(Date.now()<deadline){if(fn())return;await delay()}throw new Error("State transition timed out")}
@@ -115,6 +120,9 @@ test("native interactive payloads round trip and reject invalid inputs",()=>{
  expect(pix.interactiveMessage?.body?.text).toBe("Total: R$ 150,00");
  const copy=pix.interactiveMessage?.nativeFlowMessage?.buttons?.[0];
  expect(copy?.name).toBe("cta_copy");expect(JSON.parse(copy!.buttonParamsJson!)).toEqual({display_text:"Copiar Pix",copy_code:"DEV_ONLY_CODE"});
+ expect(()=>nativeCopy("teste","   ","Copiar")).toThrow("INVALID_COPY_CODE");
+ expect(()=>nativeCopy("teste","cupom"," ".repeat(4))).toThrow("INVALID_CTA_LABEL");
+ expect(()=>nativeCopy("teste","cupom","x".repeat(21))).toThrow("INVALID_CTA_LABEL");
  const b=roundTrip(nativeButtons("teste",[{label:"Ajuda",id:"MARKBOT AJUDA"}]));
  expect(b.interactiveMessage?.nativeFlowMessage?.buttons?.[0].name).toBe("quick_reply");
  expect(b.interactiveMessage?.nativeFlowMessage?.messageVersion).toBe(1);

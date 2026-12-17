@@ -28,7 +28,8 @@ export function nativeUrl(text:string,url:string,label="Abrir site"):proto.IMess
  return single(text,[button("cta_url",{display_text:label,url:u.href,merchant_url:u.href})]);
 }
 export function nativeCopy(text:string,code:string,label="Copiar Pix",image?:proto.Message.IImageMessage):proto.IMessage{
- requireThat(text.length<=4096&&code.length>0&&code.length<=2048,"INVALID_COPY_CODE");
+ requireThat(text.length<=4096&&code.trim().length>0&&code.length<=2048,"INVALID_COPY_CODE");
+ requireThat(label.trim().length>0&&label.length<=20,"INVALID_CTA_LABEL");
  const message=single(text,[button("cta_copy",{display_text:label,copy_code:code})]);
  if(image)message.interactiveMessage!.header={title:"MarkBot",hasMediaAttachment:true,imageMessage:image};
  return message;

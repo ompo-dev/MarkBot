@@ -20,7 +20,7 @@ import {aiAvailable,defaultFlowProvider,creativeRequest,normalizeInput,suggestTe
 import {nextEnrollment,mergeEnrollment,operationRole,nextCreativeField,nextCampaignField,withoutCtaUrl,type OperationFields} from "./flow-contract";
 import {recoverStep,validPending,pendingTypes,cardSteps,campaignSteps,campaignStatusLabel,draftContext} from "./flow-state";
 const Draft=z.object({title:z.string().min(1).max(120),text:z.string().min(1).max(1800),category:Category.nullable(),geo:Geo.default({}),localTime:z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).nullable(),date:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),window:ScheduleWindow.nullable().optional(),budgetCents:z.number().int().positive().max(100000000).nullable(),desiredAudience:z.number().int().positive().max(1000000).nullable().default(null),link:z.url({protocol:/^https$/}).nullable().optional(),targetGroup:z.string().trim().min(1).max(120).nullable().optional()});
-type Draft=z.infer<typeof Draft>&{adFormat?:AdFormat|null;media?:{kind:"IMAGE"|"VIDEO",ref:string}[];galleryShown?:boolean;actions?:string[];cardTexts?:string[];cardLinks?:string[];cardLabels?:string[];ctaLabel?:string;replaceIndex?:number;pricingMode?:"AUTO"|"BUDGET";expected?:"BUDGET"|"AUDIENCE";estimated?:boolean;previewKey?:string;approvedCreativeKey?:string;resolvedSlot?:string;estimatedReach?:number;estimateCount?:number;carouselCount?:number;cardCursor?:number};
+type Draft=z.infer<typeof Draft>&{adFormat?:AdFormat|null;media?:{kind:"IMAGE"|"VIDEO",ref:string}[];galleryShown?:boolean;actions?:string[];cardTexts?:string[];cardLinks?:string[];cardLabels?:string[];ctaLabel?:string;ctaCopyCode?:string;replaceIndex?:number;pricingMode?:"AUTO"|"BUDGET";expected?:"BUDGET"|"AUDIENCE";estimated?:boolean;previewKey?:string;approvedCreativeKey?:string;resolvedSlot?:string;estimatedReach?:number;estimateCount?:number;carouselCount?:number;cardCursor?:number};
 export function draftPreview(d:Draft,now:number){
  const missing:string[]=[];if(!d.date)missing.push("dia ou período");if(!d.localTime&&!d.window?.times?.length)missing.push("horário ou faixa de horários");if(!d.budgetCents)missing.push("orçamento de publicidade");if(!d.category)missing.push("categoria");
  const slots=scheduleCandidates(d).filter(s=>Date.parse(s)>now+hours(12));
@@ -33,7 +33,7 @@ export function draftPreview(d:Draft,now:number){
  if(selected?.id==="IMAGE"&&!media.some(m=>m.kind==="IMAGE"))missing.push("uma imagem JPG ou PNG");
  if(selected?.id==="VIDEO"&&!media.some(m=>m.kind==="VIDEO"))missing.push("um vídeo MP4");
  if(selected?.id==="CAROUSEL"&&(media.length<Math.max(2,d.carouselCount??2)||media.length>5||!media.every(m=>m.kind===media[0].kind)))missing.push("mídias do carrossel");
- if(selected?.id==="CTA"&&!d.link||selected?.id==="CAROUSEL"&&!d.link&&!(d.cardLinks?.length===media.length&&d.cardLinks.every(Boolean)))missing.push("o link HTTPS");
+ if(selected?.id==="CTA"&&!d.link&&!d.ctaCopyCode||selected?.id==="CAROUSEL"&&!d.link&&!(d.cardLinks?.length===media.length&&d.cardLinks.every(Boolean)))missing.push("o link HTTPS ou código do botão");
  const summary=["*Campanha*",local?"📍 "+local:"","🗓️ "+scheduleLabel(d),d.resolvedSlot&&slots.length>1?"Horário sugerido: "+new Date(d.resolvedSlot).toLocaleString("pt-BR",{timeZone:"America/Sao_Paulo"}):"","💰 "+(d.budgetCents?(d.estimated?"Estimativa: ":"")+brl(d.budgetCents):"Orçamento a definir"),d.desiredAudience?"Meta: "+d.desiredAudience.toLocaleString("pt-BR")+" pessoas (alcance potencial)":""].filter(Boolean).join("\n");
  const preview=["*PRÉVIA DO ANÚNCIO*",d.text,d.link??"",summary].filter(Boolean).join("\n\n");
  const campaign=!missing.length?CampaignInput.safeParse({title:d.title,category:d.category,geo:d.geo??{},desiredAudience:d.desiredAudience??1,budgetCents:d.budgetCents,scheduledAt,mode:"SIMULATED"}):null;
@@ -145,7 +145,7 @@ export class SelfAssistant{
  const opt=(label:string,id:string)=>({label,id});
  const isOk=/^(?:ok|sim|confirmar|confirmo|esta perfeito|perfeito|ficou perfeito|gostei|aprovar|pode seguir)$/.test(q);
  const creativeOk=isOk||/^(?:(?:esta|ta|ficou|est[aá])\s+)?(?:otim[oa]|perfeit[oa]|excelente|muito bom|muito boa|bom|boa|show|adorei|gostei muito|pode ser|pode usar|pode continuar)[.!]*$/.test(q);
- const creative=()=>{requireThat(d?.adFormat&&d.text,"DRAFT_INCOMPLETE");if(d.adFormat==="CAROUSEL")requireThat(d.carouselCount&&d.media?.length===d.carouselCount&&d.cardTexts?.length===d.carouselCount&&d.cardTexts.every(t=>t.trim()&&t.length<=160)&&d.cardLinks?.length===d.carouselCount&&d.cardLinks.every(Boolean),"CAROUSEL_INCOMPLETE");return Creative.parse({text:d.text,link:d.adFormat==="CAROUSEL"?undefined:d.link??undefined,media:["IMAGE","VIDEO","CAROUSEL","CTA"].includes(d.adFormat)?d.media??[]:[],format:d.adFormat==="CAROUSEL"?"CAROUSEL":"STANDARD",presentation:d.adFormat,actions:["BUTTONS","LIST"].includes(d.adFormat)?d.actions:undefined,cardTexts:d.adFormat==="CAROUSEL"?d.cardTexts:undefined,cardLinks:d.adFormat==="CAROUSEL"?d.cardLinks:undefined,cardLabels:d.adFormat==="CAROUSEL"&&d.cardLabels?.length===d.media?.length&&d.cardLabels?.every(Boolean)?d.cardLabels:undefined,ctaLabel:d.adFormat==="CTA"?d.ctaLabel:undefined})};
+ const creative=()=>{requireThat(d?.adFormat&&d.text,"DRAFT_INCOMPLETE");if(d.adFormat==="CAROUSEL")requireThat(d.carouselCount&&d.media?.length===d.carouselCount&&d.cardTexts?.length===d.carouselCount&&d.cardTexts.every(t=>t.trim()&&t.length<=160)&&d.cardLinks?.length===d.carouselCount&&d.cardLinks.every(Boolean),"CAROUSEL_INCOMPLETE");return Creative.parse({text:d.text,link:d.adFormat==="CAROUSEL"?undefined:d.link??undefined,media:["IMAGE","VIDEO","CAROUSEL","CTA"].includes(d.adFormat)?d.media??[]:[],format:d.adFormat==="CAROUSEL"?"CAROUSEL":"STANDARD",presentation:d.adFormat,actions:["BUTTONS","LIST"].includes(d.adFormat)?d.actions:undefined,cardTexts:d.adFormat==="CAROUSEL"?d.cardTexts:undefined,cardLinks:d.adFormat==="CAROUSEL"?d.cardLinks:undefined,cardLabels:d.adFormat==="CAROUSEL"&&d.cardLabels?.length===d.media?.length&&d.cardLabels?.every(Boolean)?d.cardLabels:undefined,ctaCopyCode:d.adFormat==="CTA"?d.ctaCopyCode:undefined,ctaLabel:d.adFormat==="CTA"?d.ctaLabel:undefined})};
  const afterCreative=()=>nextCampaignField(d??{},!!ctx.agent&&!ctx.geoAnswered);
  const syncCardTitle=()=>{if(d?.adFormat==="CAROUSEL"){d.text=d.cardTexts?.[0]??"";d.title=d.text.slice(0,120);}};
  const migrateCardLinks=()=>{if(d?.adFormat==="CAROUSEL"&&d.link&&!d.cardLinks){d.cardLinks=(d.media??[]).map(()=>d!.link!);delete d.link;}};migrateCardLinks();
@@ -168,7 +168,7 @@ export class SelfAssistant{
   const oldMedia=d.media??[];
   d.adFormat=f;d.text=oldText;d.title=oldText.slice(0,120);
   delete d.previewKey;delete d.approvedCreativeKey;delete d.replaceIndex;
-  delete d.cardTexts;delete d.cardLinks;delete d.cardLabels;delete ctx.cardLabelsRequired;delete d.carouselCount;delete d.cardCursor;delete d.actions;delete d.link;
+  delete d.cardTexts;delete d.cardLinks;delete d.cardLabels;delete ctx.cardLabelsRequired;delete d.carouselCount;delete d.cardCursor;delete d.actions;delete d.link;delete d.ctaCopyCode;
   delete ctx.needsPurchaseCTA;delete ctx.purchaseDraftLink;delete ctx.purchaseViaInstagramOffered;delete ctx.agentQuestion;delete ctx.expectedMedia;
   if(f==="CAROUSEL"){
    d.media=oldMedia.slice(0,1);d.cardTexts=oldText&&oldText.length<=160?[oldText]:[];
@@ -191,14 +191,14 @@ export class SelfAssistant{
   const {profile,cr,kind}=await storedCreative(cid);const assets=[];
   for(const asset of cr.media){const f=await readOwnedMedia(this.m,profile.id,asset.ref,asset.kind);assets.push({...f,kind:asset.kind});}
   requireThat(await this.enabled(a,i),"CONSENT_REVOKED");
-  if(typeof this.c.previewCreative==="function")requireThat(await this.c.previewCreative(a,i,kind,cr.text,cr.link,assets,"",{actions:cr.actions,cardTexts:cr.cardTexts,cardLinks:cr.cardLinks,cardLabels:cr.cardLabels,ctaLabel:cr.ctaLabel}),"PREVIEW_NOT_SENT");
+  if(typeof this.c.previewCreative==="function")requireThat(await this.c.previewCreative(a,i,kind,cr.text,cr.link,assets,"",{actions:cr.actions,cardTexts:cr.cardTexts,cardLinks:cr.cardLinks,cardLabels:cr.cardLabels,ctaLabel:cr.ctaLabel,ctaCopyCode:cr.ctaCopyCode}),"PREVIEW_NOT_SENT");
   else await this.reply(a,i,cr.text);
  };
  const showPreview=async()=>{
   const cr=creative();const key=creativeKey();if(d!.previewKey===key)return;delete d!.previewKey;const assets=[];
   if(cr.media.length){const profile=await this.advertiser(a);for(const asset of cr.media){const f=await readOwnedMedia(this.m,profile.id,asset.ref,asset.kind);assets.push({...f,kind:asset.kind})}}
   requireThat(await this.enabled(a,i),"CONSENT_REVOKED");
-  if(typeof this.c.previewCreative==="function"){const sent=await this.c.previewCreative(a,i,d!.adFormat!,cr.text,cr.link,assets,"",{actions:cr.actions,cardTexts:cr.cardTexts,cardLinks:cr.cardLinks,cardLabels:cr.cardLabels,ctaLabel:cr.ctaLabel});requireThat(sent,"PREVIEW_NOT_SENT");}
+  if(typeof this.c.previewCreative==="function"){const sent=await this.c.previewCreative(a,i,d!.adFormat!,cr.text,cr.link,assets,"",{actions:cr.actions,cardTexts:cr.cardTexts,cardLinks:cr.cardLinks,cardLabels:cr.cardLabels,ctaLabel:cr.ctaLabel,ctaCopyCode:cr.ctaCopyCode});requireThat(sent,"PREVIEW_NOT_SENT");}
   else await this.reply(a,i,cr.text);
   d!.previewKey=key;
  };
@@ -231,10 +231,10 @@ export class SelfAssistant{
    case "CARD_EDIT_TEXT":return show(prefix+"Cartão "+((d?.cardCursor??0)+1)+" · Envie o novo texto (até 160 caracteres).");
    case "MEDIA":{const n=d?.media?.length??0,wanted=d?.carouselCount??2;return show(prefix+(d?.adFormat==="CAROUSEL"?(n>=wanted?"Envie mais mídias (até 5).":n?"Envie mais "+(wanted-n)+" mídia(s) do mesmo tipo ("+n+"/"+wanted+").":wanted>2?"Envie "+wanted+" imagens ou vídeos do mesmo tipo.":"Envie de 2 a 5 imagens ou vídeos do mesmo tipo."):"Envie "+(d?.adFormat==="IMAGE"||ctx.expectedMedia==="IMAGE"?"uma imagem.":"um vídeo.")));}
    case "REPLACE":return show(prefix+"Envie a nova mídia.");
-   case "LINK":return show(prefix+(ctx.agent?"Qual endereço deve abrir ao tocar no botão "+(d?.ctaLabel??"do anúncio")+"?":"Envie o link do anúncio."));
+   case "LINK":return show(prefix+"Envie um link HTTPS ou escreva copiar: seguido do conteúdo exato do botão.");
    case "ACTIONS":return show(prefix+"Envie os rótulos separados por | (até "+(d?.adFormat==="BUTTONS"?3:10)+"). Ex.: Cardápio | Contato");
    case "REVIEW":{try{await showPreview()}catch{if(d)delete d.previewKey;return show(prefix+"Não consegui enviar a prévia. Tente novamente.",[opt("Revisar","MB_REVIEW")]);}return show(prefix+(ctx.editSource?"Salvar alterações neste anúncio?":ctx.agent&&d?.adFormat==="CTA"&&ctx.purchaseDraftLink&&d?.link===ctx.purchaseDraftLink?"O botão "+(d?.ctaLabel??"Abrir link")+" desta prévia abre o Instagram da loja. Está bom assim ou prefere outro link?":"O anúncio está OK?"),[opt("OK","MB_CREATIVE_OK"),opt("Editar","MB_EDIT")]);}
-   case "EDIT":return show(prefix+"O que quer editar?",[...(d?.adFormat==="CAROUSEL"?[]:[opt("Texto","MB_EDIT_TEXT")]),...(ctx.editSource?[]:[opt("Formato","MB_EDIT_FORMAT")]),...(["IMAGE","VIDEO","CAROUSEL","CTA"].includes(d?.adFormat??"")?[opt("Mídias","MB_EDIT_MEDIA")]:[]),...(["CTA","CAROUSEL"].includes(d?.adFormat??"")?[opt(d?.adFormat==="CAROUSEL"?"Links dos cartões":"Link","MB_EDIT_LINK"),opt(d?.adFormat==="CAROUSEL"?"Botão dos cartões":"Rótulo do link","MB_EDIT_CTA")]:[]),...(["BUTTONS","LIST"].includes(d?.adFormat??"")?[opt("Botões / itens","MB_EDIT_ACTIONS")]:[]),...(d?.adFormat==="CAROUSEL"?[opt("Texto dos cartões","MB_EDIT_CARDS")]:[])]);
+   case "EDIT":return show(prefix+"O que quer editar?",[...(d?.adFormat==="CAROUSEL"?[]:[opt("Texto","MB_EDIT_TEXT")]),...(ctx.editSource?[]:[opt("Formato","MB_EDIT_FORMAT")]),...(["IMAGE","VIDEO","CAROUSEL","CTA"].includes(d?.adFormat??"")?[opt("Mídias","MB_EDIT_MEDIA")]:[]),...(["CTA","CAROUSEL"].includes(d?.adFormat??"")?[opt(d?.adFormat==="CAROUSEL"?"Links dos cartões":d?.ctaCopyCode?"Código para copiar":"Link ou código","MB_EDIT_LINK"),opt(d?.adFormat==="CAROUSEL"?"Botão dos cartões":"Rótulo do botão","MB_EDIT_CTA")]:[]),...(["BUTTONS","LIST"].includes(d?.adFormat??"")?[opt("Botões / itens","MB_EDIT_ACTIONS")]:[]),...(d?.adFormat==="CAROUSEL"?[opt("Texto dos cartões","MB_EDIT_CARDS")]:[])]);
    case "EDIT_MEDIA":return show(prefix+"Qual alteração?",[...(d?.adFormat==="CAROUSEL"?[opt("Adicionar cartões","MB_ADD_MEDIA"),opt("Remover cartão","MB_REMOVE_MEDIA")]:[]),opt("Substituir mídia","MB_REPLACE_MEDIA")]);
    case "REMOVE":case "REPLACE_INDEX":return show(prefix+"Informe o número do cartão (1 a "+(d?.media?.length??0)+").");
    case "CARD_TEXTS":return show(prefix+"Envie "+(d?.media?.length??0)+" textos separados por |.");
@@ -373,19 +373,19 @@ export class SelfAssistant{
    }
   }
   const freeBrief=role==="ADVERTISER"&&!!d&&step==="FORMATS"&&!formatFromRequest(request)&&!["modelos","ver exemplos"].includes(q)&&request.length>=12;
-  const literalCardInput=d?.adFormat==="CAROUSEL"&&(step==="CARD_COUNT"&&(/^[2-5]$/.test(q)||carouselCountFromRequest(request)!==null)||step==="CARD_TEXT"&&request.length<=160&&!creativeRequest(request)&&!/^MB_|^__/i.test(request)||step==="CARD_LINK"&&!!httpsInput(request)||step==="CARD_LABEL"&&request.length<=20);
+  const literalCardInput=step==="LINK"&&/^copiar:\s*/i.test(request)||d?.adFormat==="CAROUSEL"&&(step==="CARD_COUNT"&&(/^[2-5]$/.test(q)||carouselCountFromRequest(request)!==null)||step==="CARD_TEXT"&&request.length<=160&&!creativeRequest(request)&&!/^MB_|^__/i.test(request)||step==="CARD_LINK"&&!!httpsInput(request)||step==="CARD_LABEL"&&request.length<=20);
   const agentStart=(campaignRequest(request)||freeBrief)&&!ctx.editSource&&!s?.pending&&(!d||["ROOT","ADV","FORMATS","RESUME"].includes(step));
   if(aiMode&&!literalCardInput&&!mapped&&!fromReaction&&(!isOk||step==="AGENT")&&!(step==="REVIEW"&&creativeOk)&&!/^MB_|^confirmar\b/i.test(request)&&!["sair","encerrar","parar","menu","trocar perfil","voltar","volta","retornar","anterior","cancelar","status","pix","revisar","editar"].includes(q)&&(agentStart||ctx.agent&&role==="ADVERTISER"&&d&&["AGENT","FORMATS","TEXT","LINK","MEDIA","REVIEW","CATEGORY","DATE","TIME","GEO","PRICE","BUDGET","REACH","ACTIONS","CARD_COUNT","CARD_TEXT","CARD_LINK","CARD_LABEL","TARGET"].includes(step))){
    if(agentStart&&(!ctx.agent||!d)){if(d&&(d.text||d.media?.length)){step="RESUME";return render("Você já tem um rascunho. Retome ou inicie outro.");}d=d??fresh();role="ADVERTISER";ctx={agent:true,agentOperation:"CREATE_AD",agentHistory:[]};}
    if(d){
-    const before=JSON.stringify([d.text,d.adFormat,d.media,d.link,d.ctaLabel,d.actions,d.cardTexts,d.cardLinks,d.cardLabels,d.carouselCount]),history=(ctx.agentHistory??[]) as string[];
+    const before=JSON.stringify([d.text,d.adFormat,d.media,d.link,d.ctaLabel,d.ctaCopyCode,d.actions,d.cardTexts,d.cardLinks,d.cardLabels,d.carouselCount]),history=(ctx.agentHistory??[]) as string[];
     if(agentStart||campaignRequest(request)){if(/\b(?:imagem|foto)\b/.test(q))ctx.expectedMedia="IMAGE";else if(/\bvideo\b/.test(q))ctx.expectedMedia="VIDEO";if(/\binstagram\b/.test(q))ctx.needsInstagram=true;if(/\bcomprar agora\b/.test(q)){ctx.needsPurchaseCTA=true;d.adFormat="CTA";d.ctaLabel="Comprar agora";}}
     let mediaNotice="";
     if(incomingMedia.length){
      for(const item of incomingMedia.slice(0,1)){try{const file=await item.load();requireThat(await this.enabled(a,i)&&this.c.selfIdentity(a)===i,"AI_CONSENT_REVOKED");const asset=await upload(this.m,await this.advertiser(a),file);requireThat(asset.kind===item.kind,"MEDIA_TYPE");d.media=[{kind:item.kind,ref:asset.ref}];if(!d.adFormat)d.adFormat=item.kind;mediaNotice="Mídia recebida. ";}catch{mediaNotice="Não consegui salvar a mídia. Envie novamente. ";}}
     }
     const acceptsInstagram=step==="AGENT"&&ctx.purchaseViaInstagramOffered&&ctx.instagramLink&&(creativeOk||/^(?:pode(?: usar)?|use|utilize|quero usar|vamos usar) (?:o |nosso |proprio )?instagram(?: mesmo)?[.!]?$/.test(q));
-    if(acceptsInstagram){d.link=ctx.instagramLink;ctx.purchaseDraftLink=d.link;delete ctx.purchaseViaInstagramOffered;}
+    if(acceptsInstagram&&!d.ctaCopyCode){d.link=ctx.instagramLink;ctx.purchaseDraftLink=d.link;delete ctx.purchaseViaInstagramOffered;}
     const turn=q==="__agent_media"||acceptsInstagram&&d.text?null:await campaignTurn(this.provider,request,history,d,this.m.now(),(d.media??[]).map(m=>m.kind),{lastQuestion:ctx.agentQuestion,instagramLink:ctx.instagramLink,purchaseViaInstagramOffered:!!ctx.purchaseViaInstagramOffered});
     if(!await this.enabled(a,i)||this.c.selfIdentity(a)!==i)return;
     if(rememberAgentInput(request))ctx.agentHistory=[...history,request].slice(-12);
@@ -404,7 +404,7 @@ export class SelfAssistant{
       if(turn.cardLabels?.length&&turn.cardLabels.length<=(d.carouselCount??5))d.cardLabels=turn.cardLabels;
      }
      if(turn.instagramLink)ctx.instagramLink=turn.instagramLink;
-     if(d.adFormat!=="CAROUSEL"&&turn.link&&(!ctx.needsPurchaseCTA||!ctx.instagramLink||turn.link!==ctx.instagramLink||acceptsInstagram||d.link===turn.link||/\b(?:usar|use|utilize|comprar pelo|compras pelo|compra pelo)\b.*\binstagram\b/.test(q)))d.link=turn.link;
+     if(d.adFormat!=="CAROUSEL"&&!d.ctaCopyCode&&turn.link&&(!ctx.needsPurchaseCTA||!ctx.instagramLink||turn.link!==ctx.instagramLink||acceptsInstagram||d.link===turn.link||/\b(?:usar|use|utilize|comprar pelo|compras pelo|compra pelo)\b.*\binstagram\b/.test(q)))d.link=turn.link;
      if(ctx.needsInstagram&&ctx.instagramLink&&d.text&&d.link!==ctx.instagramLink&&!d.text.includes(ctx.instagramLink)){const suffix="\nInstagram: "+ctx.instagramLink;d.text=d.text.slice(0,1800-suffix.length)+suffix;d.title=d.text.slice(0,120);}
      if(turn.ctaLabel)d.ctaLabel=turn.ctaLabel;
      if(turn.targetGroup)d.targetGroup=null;
@@ -413,8 +413,8 @@ export class SelfAssistant{
      if(turn.budgetCents){d.budgetCents=turn.budgetCents;d.desiredAudience=null;d.pricingMode="BUDGET";}
      else if(turn.desiredAudience){d.desiredAudience=turn.desiredAudience;d.budgetCents=null;d.pricingMode="AUTO";}
     }
-    if(before!==JSON.stringify([d.text,d.adFormat,d.media,d.link,d.ctaLabel,d.actions,d.cardTexts,d.cardLinks,d.cardLabels,d.carouselCount])){delete d.previewKey;delete d.approvedCreativeKey;}
-    if((turn||acceptsInstagram)&&d.adFormat==="CTA"&&ctx.needsPurchaseCTA&&ctx.instagramLink&&!d.link&&d.text){
+    if(before!==JSON.stringify([d.text,d.adFormat,d.media,d.link,d.ctaLabel,d.ctaCopyCode,d.actions,d.cardTexts,d.cardLinks,d.cardLabels,d.carouselCount])){delete d.previewKey;delete d.approvedCreativeKey;}
+    if((turn||acceptsInstagram)&&d.adFormat==="CTA"&&ctx.needsPurchaseCTA&&ctx.instagramLink&&!d.link&&!d.ctaCopyCode&&d.text){
      d.link=ctx.instagramLink;ctx.purchaseDraftLink=d.link;delete ctx.purchaseViaInstagramOffered;delete ctx.agentQuestion;delete d.previewKey;delete d.approvedCreativeKey;
      step=nextCreative();return render();
     }
@@ -475,7 +475,7 @@ export class SelfAssistant{
    const {profile,p,cr,kind}=await storedCreative(active),r=await this.m.report(profile,active);const editable=await this.m.canEditExisting(profile,active);
    if(d){step="CAMPAIGN";return render("Você já tem um rascunho em andamento. Conclua ou cancele o rascunho antes de editar outro anúncio.");}
    const local=new Date(r.campaign.scheduled_at),date=new Intl.DateTimeFormat("en-CA",{timeZone:"America/Sao_Paulo",year:"numeric",month:"2-digit",day:"2-digit"}).format(local),localTime=new Intl.DateTimeFormat("en-GB",{timeZone:"America/Sao_Paulo",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).format(local);
-   d={...fresh(),title:r.campaign.title,text:cr.text,category:r.campaign.category,geo:r.campaign.geo,adFormat:kind,media:cr.media,link:cr.link,actions:cr.actions,cardTexts:kind==="CAROUSEL"?(cr.cardTexts??cr.media.map(()=>cr.text.slice(0,160))):undefined,cardLinks:kind==="CAROUSEL"?(cr.cardLinks??cr.media.map(()=>cr.link!)):undefined,cardLabels:cr.cardLabels,carouselCount:kind==="CAROUSEL"?cr.media.length:undefined,ctaLabel:cr.ctaLabel,date:editable?date:null,localTime:editable?localTime:null,budgetCents:editable?r.campaign.budget_cents:null,desiredAudience:editable&&!r.campaign.maximize_budget?r.campaign.desired_audience:null};
+   d={...fresh(),title:r.campaign.title,text:cr.text,category:r.campaign.category,geo:r.campaign.geo,adFormat:kind,media:cr.media,link:cr.link,actions:cr.actions,cardTexts:kind==="CAROUSEL"?(cr.cardTexts??cr.media.map(()=>cr.text.slice(0,160))):undefined,cardLinks:kind==="CAROUSEL"?(cr.cardLinks??cr.media.map(()=>cr.link!)):undefined,cardLabels:cr.cardLabels,carouselCount:kind==="CAROUSEL"?cr.media.length:undefined,ctaLabel:cr.ctaLabel,ctaCopyCode:cr.ctaCopyCode,date:editable?date:null,localTime:editable?localTime:null,budgetCents:editable?r.campaign.budget_cents:null,desiredAudience:editable&&!r.campaign.maximize_budget?r.campaign.desired_audience:null};
    ctx=editable?{editSource:active,editRevision:p.id}:{};
    step="EDIT";return render(editable?"Edite o conteúdo e confirme a nova prévia. Seu pagamento permanece o mesmo.":"O anúncio original está encerrado ou comprometido. Você pode editar uma cópia para uma nova campanha, sem alterar o original.");
   }
@@ -510,7 +510,7 @@ export class SelfAssistant{
   if(step==="FORMATS"){
    if(q==="mb_examples"||q==="modelos"){if(typeof this.c.previewModels==="function")await this.c.previewModels(a,i,"Conheça nossos produtos e serviços!",()=>this.enabled(a,i));return render();}
    const f=formatFromRequest(request);if(!f)return render("Escolha um formato.");
-   if(d.adFormat!==f){d.media=[];d.actions=undefined;d.cardTexts=undefined;d.cardLinks=undefined;d.cardLabels=undefined;delete ctx.cardLabelsRequired;delete ctx.formatLocked;delete d.link;d.carouselCount=undefined;d.cardCursor=undefined;delete d.previewKey;delete d.approvedCreativeKey;if(f==="CAROUSEL"){d.text="";d.title="";}delete d.replaceIndex;}
+   if(d.adFormat!==f){d.media=[];d.actions=undefined;d.cardTexts=undefined;d.cardLinks=undefined;d.cardLabels=undefined;delete ctx.cardLabelsRequired;delete ctx.formatLocked;delete d.link;delete d.ctaCopyCode;d.carouselCount=undefined;d.cardCursor=undefined;delete d.previewKey;delete d.approvedCreativeKey;if(f==="CAROUSEL"){d.text="";d.title="";}delete d.replaceIndex;}
    d.adFormat=f;step=nextCreative();return render();
   }
   if(step==="TEXT"){if(!request||request.length>1800||/^mb_/i.test(request))return render("Envie um texto de até 1.800 caracteres.");d.text=request;d.title=request.slice(0,120);step=nextCreative();return render();}
@@ -540,7 +540,7 @@ export class SelfAssistant{
    if(q==="__media_updated"||q==="revisar"){step=nextCreative();return render();}
    return render();
   }
-  if(step==="LINK"){const link=httpsInput(request);if(!link)return render("Link inválido. Ex.: https://exemplo.com");if(d.adFormat==="CAROUSEL"){d.cardCursor=0;step="CARD_LINK";return render();}d.link=link;step=nextCreative();return render();}
+  if(step==="LINK"){const copy=/^copiar:\s*/i.exec(request);if(copy&&d.adFormat==="CTA"){const code=request.slice(copy[0].length);if(!code.trim()||code.length>2048)return render("Informe um código de até 2.048 caracteres.");d.ctaCopyCode=code;delete d.link;d.ctaLabel="Copiar código";delete d.previewKey;delete d.approvedCreativeKey;step=nextCreative();return render();}const link=httpsInput(request);if(!link)return render("Link inválido. Ex.: https://exemplo.com");if(d.adFormat==="CAROUSEL"){d.cardCursor=0;step="CARD_LINK";return render();}d.link=link;delete d.ctaCopyCode;step=nextCreative();return render();}
   if(step==="ACTIONS"){const arr=request.split("|").map(x=>x.trim());if(!arr.length||arr.length>(d.adFormat==="BUTTONS"?3:10)||arr.some(x=>!x||x.length>(d!.adFormat==="BUTTONS"?20:24))||new Set(arr).size!==arr.length)return render("Opções inválidas.");d.actions=arr;step="REVIEW";return render();}
   if(step==="REVIEW"){if(q==="mb_review"||q==="revisar"){delete d.previewKey;return render();}if(q==="mb_edit"||q==="editar"){step="EDIT";return render();}if(q==="mb_creative_ok"||isOk||ctx.agent&&creativeOk){if(d.previewKey!==creativeKey())return render("A prévia precisa ser enviada antes da aprovação.");d.approvedCreativeKey=d.previewKey;if(ctx.editSource){const cid=String(ctx.editSource);try{await this.m.editExisting(await this.advertiser(a),cid,String(ctx.editRevision),creative());}catch(e){if(e instanceof DomainError&&e.code==="CAMPAIGN_LOCKED"){delete ctx.editSource;delete ctx.editRevision;d.date=null;d.localTime=null;d.window=undefined;d.resolvedSlot=undefined;d.budgetCents=null;d.desiredAudience=null;step="DATE";return render("O anúncio original não pode mais ser alterado. Se desejar, conclua uma nova campanha com este conteúdo.");}throw e;}d=null;ctx={showStored:true};active=cid;step="CAMPAIGN";return render("Anúncio atualizado. Nenhuma nova cobrança.");}step=afterCreative();return render();}return render("Escolha OK ou Editar.");}
   if(step==="EDIT"){

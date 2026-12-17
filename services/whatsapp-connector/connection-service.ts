@@ -99,7 +99,7 @@ export class ConnectionService {
   return this.sendRichSelf(a,identity,nativeCopy(text,code,label,media.imageMessage));
  }
  async testRichSelf(a:Actor,identity:string,kind:RichKind,variant:RichVariant="NATIVE"){const s=this.byIdentity(a.id,identity);requireThat(s?.status==="CONNECTED"&&s.socket,"SELF_CHAT_NOT_CONNECTED");if(variant==="TEXT")return this.sendSelf(a,identity,textFallback(kind));const socket=s.socket,content=await labRich(kind,socket,variant);requireThat(this.current(s)&&s.socket===socket,"NOT_CONNECTED");return this.sendRichSelf(a,identity,content)}
- async previewCreative(a:Actor,identity:string,kind:AdFormat,text:string,link:string|undefined,assets:{kind:"IMAGE"|"VIDEO";bytes:Buffer;mime:string}[],label?:string,options?:{actions?:string[];cardTexts?:string[];cardLinks?:string[];cardLabels?:string[];ctaLabel?:string}){
+ async previewCreative(a:Actor,identity:string,kind:AdFormat,text:string,link:string|undefined,assets:{kind:"IMAGE"|"VIDEO";bytes:Buffer;mime:string}[],label?:string,options?:{actions?:string[];cardTexts?:string[];cardLinks?:string[];cardLabels?:string[];ctaLabel?:string;ctaCopyCode?:string}){
   const s=this.byIdentity(a.id,identity),socket=s?.socket;requireThat(s&&socket,"NOT_CONNECTED");
   const heading=label===""?"":"MarkBot · "+(label??"exemplo de anúncio (prévia)");
   const body=heading?heading+"\n"+text:text;
@@ -109,8 +109,8 @@ export class ConnectionService {
    if(!choices.length)return this.sendSelf(a,identity,body);
    return this.sendRichSelf(a,identity,kind==="BUTTONS"?nativeButtons(body,choices):nativeList(body,choices));
   }
-  if(kind==="CTA"&&link){
-   const message=nativeUrl(body,link,options?.ctaLabel),asset=assets[0];
+  if(kind==="CTA"&&(link||options?.ctaCopyCode)){
+   const message=options?.ctaCopyCode?nativeCopy(body,options.ctaCopyCode,options.ctaLabel??'Copiar código'):nativeUrl(body,link!,options?.ctaLabel),asset=assets[0];
    if(asset){const m=await prepareWAMessageMedia(asset.kind==="IMAGE"?{image:asset.bytes,mimetype:asset.mime}:{video:asset.bytes,mimetype:asset.mime},{upload:socket.waUploadToServer,mediaUploadTimeoutMs:15000});requireThat(m.imageMessage||m.videoMessage,"MEDIA_PREPARATION_FAILED");message.interactiveMessage!.header={hasMediaAttachment:true,imageMessage:m.imageMessage,videoMessage:m.videoMessage};}
    requireThat(this.current(s)&&s.socket===socket,"NOT_CONNECTED");return this.sendRichSelf(a,identity,message);
   }
@@ -133,15 +133,15 @@ export class ConnectionService {
   }
   return {sent,failed};
  }
- async previewDraft(a:Actor,identity:string,kind:AdFormat,text:string,link:string|undefined,assets:{kind:"IMAGE"|"VIDEO";bytes:Buffer;mime:string}[],options?:{actions?:string[];cardTexts?:string[];cardLinks?:string[];cardLabels?:string[];ctaLabel?:string}){
+ async previewDraft(a:Actor,identity:string,kind:AdFormat,text:string,link:string|undefined,assets:{kind:"IMAGE"|"VIDEO";bytes:Buffer;mime:string}[],options?:{actions?:string[];cardTexts?:string[];cardLinks?:string[];cardLabels?:string[];ctaLabel?:string;ctaCopyCode?:string}){
   const actual=await this.previewCreative(a,identity,kind,text,link,assets,"Prévia",options);
   if(actual)return {messageId:actual,illustrative:false};
   const image={kind:"IMAGE" as const,bytes:png([22,138,87],true),mime:"image/png"};
   const second={kind:"IMAGE" as const,bytes:png([68,104,197],true),mime:"image/png"};
   const sample=kind==="IMAGE"?[image]:kind==="VIDEO"?[{kind:"VIDEO" as const,bytes:demoVideo(),mime:"video/mp4"}]:kind==="CAROUSEL"?(assets.length>=2?assets:assets.length===1&&assets[0].kind==="IMAGE"?[assets[0],second]:assets.length===1&&assets[0].kind==="VIDEO"?[assets[0],{kind:"VIDEO" as const,bytes:demoVideo(),mime:"video/mp4"}]:[image,second]):[];
   const placeholderMedia=(kind==="IMAGE"||kind==="VIDEO")&&!assets.some(m=>m.kind===kind)||kind==="CAROUSEL"&&assets.length<2;
-  const placeholderLink=(kind==="CTA"||kind==="CAROUSEL")&&!link;
-  const messageId=await this.previewCreative(a,identity,kind,text,link??"https://example.com/",sample,"Prévia · "+(placeholderMedia&&placeholderLink?"mídia e link de exemplo":placeholderMedia?"mídia de exemplo":"link de exemplo"),options);
+  const placeholderLink=(kind==="CTA"||kind==="CAROUSEL")&&!link&&!options?.ctaCopyCode;
+  const messageId=await this.previewCreative(a,identity,kind,text,options?.ctaCopyCode?undefined:link??"https://example.com/",sample,"Prévia · "+(placeholderMedia&&placeholderLink?"mídia e link de exemplo":placeholderMedia?"mídia de exemplo":"link de exemplo"),options);
   return {messageId,illustrative:true};
  }
  constructor(private store=new SessionStore(),private factory:Factory=defaultFactory,private enabled=()=>process.env.MARKBOT_CONNECTOR_LAB==="true",private destinations=new DestinationStore(),private reconnectDelayMs=(attempt:number)=>Math.round(Math.min(300000,1000*2**Math.min(attempt,9))*(0.8+Math.random()*0.4)),private reconnectOpenTimeoutMs=30000,private avatarFetch=fetchGroupAvatar){}

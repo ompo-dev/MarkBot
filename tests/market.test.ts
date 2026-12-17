@@ -753,14 +753,14 @@ test("dashboard summary pagination preserves totals, privacy and authorized lazy
 });
 test("web ad creates one shared campaign and queues its preview for the consented WhatsApp identity",async()=>{
  const owner=await m.createUser("Web advertiser","ADMIN"),other=await m.createUser("Other web user","ADMIN");
- const identity="web-consented",sent:{owner:string;identity:string;kind:string;text:string;actions?:string[]}[]=[];
+ const identity="web-consented",sent:{owner:string;identity:string;kind:string;text:string;actions?:string[];ctaCopyCode?:string;ctaLabel?:string}[]=[];
  let connected:string|null=null;
  const fake={
   selfIdentity:()=>identity,
   hasConnectedIdentity:(_actor:unknown,i:string)=>i===connected,
   connectedAdmins:()=>connected?[owner]:[],
-  previewCreative:async(a:{id:string},i:string,kind:string,text:string,_link:unknown,_assets:unknown,_label:unknown,options:{actions?:string[]})=>{
-   sent.push({owner:a.id,identity:i,kind,text,actions:options.actions});
+  previewCreative:async(a:{id:string},i:string,kind:string,text:string,_link:unknown,_assets:unknown,_label:unknown,options:{actions?:string[];ctaCopyCode?:string;ctaLabel?:string})=>{
+   sent.push({owner:a.id,identity:i,kind,text,...(options.actions?{actions:options.actions}:{}),...(options.ctaCopyCode?{ctaCopyCode:options.ctaCopyCode,ctaLabel:options.ctaLabel}:{})});
    return id();
   },
  } as unknown as ConnectionService;
@@ -799,6 +799,18 @@ test("web ad creates one shared campaign and queues its preview for the consente
  expect((await call(base+"/"+created.id+"/approve",owner,{...approval,hash:"a".repeat(64)})).status).toBe(409);
  expect((await call(base+"/"+created.id+"/approve",owner,approval)).status).toBe(200);
  expect((await one(db,"SELECT state,identity_hash FROM ai_checkout_intents WHERE campaign_id=$1",[created.id]))).toEqual({state:"WAITING",identity_hash:identity});
+ const copy={presentation:"CTA",text:"Use o cupom",ctaLabel:"Copiar cupom",ctaCopyCode:"VERAO-20\n  AB"};
+ for(const creative of [{...copy,link:"https://example.com"},{...copy,ctaCopyCode:" "},{...copy,presentation:"TEXT"},{...copy,ctaCopyCode:"x".repeat(2049)}]){
+  expect((await call(base,owner,{...input,creative})).status).toBe(400);
+ }
+ const coupon=await call(base,owner,{...input,creative:copy},id());
+ expect(coupon.status).toBe(200);
+ const saved=await coupon.json() as any;
+ expect(saved.preview).toMatchObject(copy);
+ expect((await (await call("/v1/advertiser/overview?campaignId="+saved.id)).json() as any).campaigns[0].preview).toMatchObject(copy);
+ await self.flush();await self.flush();
+ expect(sent.at(-1)).toEqual({owner:owner.id,identity,kind:"CTA",text:copy.text,ctaLabel:copy.ctaLabel,ctaCopyCode:copy.ctaCopyCode});
+ expect(sent).toHaveLength(2);
 });
 test("web milheiro rises as location filters narrow",async()=>{
  const owner=await m.createUser("Pricing advertiser","ADMIN");

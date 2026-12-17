@@ -7,7 +7,7 @@ export const formats:{id:AdFormat;label:string;example:string;need?:string}[]=[
  {id:"VIDEO",label:"Vídeo + legenda",example:"[Vídeo do produto] + texto do anúncio",need:"Envie um vídeo MP4."},
  {id:"BUTTONS",label:"Botões de resposta",example:"Texto + botões como Tenho interesse / Mais informações"},
  {id:"LIST",label:"Lista interativa",example:"Texto + menu de opções, como Produtos / Horários / Contato"},
- {id:"CTA",label:"Botão de link",example:"Texto + botão Abrir site",need:"Informe o link HTTPS de destino."},
+ {id:"CTA",label:"Botão de ação",example:"Texto + botão Abrir site ou Copiar código",need:"Informe o link HTTPS ou o conteúdo a copiar."},
  {id:"CAROUSEL",label:"Carrossel",example:"2–5 cartões com texto e imagem ou vídeo + botão de link",need:"Escolha de 2 a 5 cartões e preencha o texto e a mídia de cada um."}
 ];
 export function carouselCountFromRequest(raw:string):number|null{
@@ -36,7 +36,7 @@ export function formatFromRequest(raw:string):AdFormat|null{
  const code=/^mb_fmt_(text|image|video|buttons|list|cta|carousel)$/.exec(s);
  if(code)return code[1].toUpperCase() as AdFormat;
  const v=s.replace(/^(?:quero|prefiro|escolho|usar|formato|modelo|tipo|mude|troque|transforme|converta)\s+(?:(?:mudar|trocar|transformar|converter|usar)\s+)?(?:(?:para|pra|em|de)\s+)?(?:(?:o|a|um|uma)\s+)?/,"").replace(/[.!?]+$/,"").trim();
- return ({"texto":"TEXT","imagem":"IMAGE","imagem + legenda":"IMAGE","foto":"IMAGE","video":"VIDEO","video + legenda":"VIDEO","botoes":"BUTTONS","botoes de resposta":"BUTTONS","lista":"LIST","lista interativa":"LIST","link":"CTA","botao de link":"CTA","cta":"CTA","carrossel":"CAROUSEL","carrousel":"CAROUSEL","carousel":"CAROUSEL"} as Record<string,AdFormat>)[v]??null;
+ return ({"texto":"TEXT","imagem":"IMAGE","imagem + legenda":"IMAGE","foto":"IMAGE","video":"VIDEO","video + legenda":"VIDEO","botoes":"BUTTONS","botoes de resposta":"BUTTONS","lista":"LIST","lista interativa":"LIST","link":"CTA","botao de link":"CTA","botao de acao":"CTA","botao de copiar":"CTA","cta":"CTA","carrossel":"CAROUSEL","carrousel":"CAROUSEL","carousel":"CAROUSEL"} as Record<string,AdFormat>)[v]??null;
 }
 export function previewActions(kind:AdFormat):string[]{
  return kind==="BUTTONS"?["Tenho interesse","Mais informações"]:kind==="LIST"?["Produtos","Horários","Contato"]:[];
