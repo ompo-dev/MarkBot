@@ -87,7 +87,7 @@ function SettingsForm({api,groupKey,existing,categoryLabels,initial,onSaved}:{ap
   const cleanGeo=Object.fromEntries(Object.entries(geo).map(([key,value])=>[key,value?.trim()]).filter(([,value])=>value));
   const request={
    category:settings.category,geo:cleanGeo,enabled:settings.enabled,version:settings.version,
-   rules:{...rules,formatRestriction:false,formats:selectedFormats.length<allFormats.length?selectedFormats:undefined},
+   rules:{...rules,minPayoutCents:0,exclusive:false,extraReview:false,autoApprove:false,formatRestriction:false,formats:selectedFormats.length<allFormats.length?selectedFormats:undefined},
   };
   savingRef.current=true;
   setSaving(true);
@@ -139,17 +139,6 @@ function SettingsForm({api,groupKey,existing,categoryLabels,initial,onSaved}:{ap
     <span>{label} <small className="mb-compose-optional">opcional</small></span>
     <input maxLength={maxLength} value={geo[key]??''} onChange={e=>setSettings({...settings,geo:{...geo,[key]:e.currentTarget.value}})}/>
    </label>)}</div>
-  </fieldset>
-  <fieldset disabled={saving}>
-   <legend>Repasse e aprovação</legend>
-   <div className="mb-compose-fields"><label className="mb-compose-field">
-    Repasse mínimo por anúncio (R$)
-    <input required type="number" min={0} max={100000} step="0.01" value={Number.isFinite(rules.minPayoutCents)?rules.minPayoutCents/100:''}
-     onChange={e=>changeRules({minPayoutCents:Math.round(e.currentTarget.valueAsNumber*100)})}/>
-   </label></div>
-   <label className="mb-filter"><Checkbox checked={rules.exclusive} onChange={e=>changeRules({exclusive:e.currentTarget.checked})}/> Exigir exclusividade no dia da publicação</label>
-   <label className="mb-filter"><Checkbox checked={rules.extraReview} onChange={e=>changeRules({extraReview:e.currentTarget.checked,...(e.currentTarget.checked?{autoApprove:false}:{})})}/> Exigir revisão adicional</label>
-   <label className="mb-filter"><Checkbox checked={rules.autoApprove} onChange={e=>changeRules({autoApprove:e.currentTarget.checked,...(e.currentTarget.checked?{extraReview:false}:{})})}/> Aprovar automaticamente campanhas pré-pagas elegíveis</label>
   </fieldset>
   {error&&<SettingsError>{error}</SettingsError>}
   <div className="mb-actions"><Button type="submit" disabled={saving}>{saving?'Salvando…':!existing&&settings.enabled?'Ativar grupo e salvar':'Salvar configurações'}</Button></div>

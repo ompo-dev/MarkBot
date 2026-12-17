@@ -8,7 +8,7 @@ try{
  page.on("pageerror",e=>errors.push(e.message));
  page.on("request",r=>{if(new URL(r.url()).pathname.startsWith("/v1/"))requests.push(r.method()+" "+new URL(r.url()).pathname)});
  // A cloud visitor without a WhatsApp session must never receive private data.
- let connected=false;
+ let connected=false,owner=false;
  const connection={id:"00000000-0000-4000-8000-000000000001",status:"CONNECTED",accountName:"Conta teste",saved:true};
  const groupKey="00000000-0000-4000-8000-000000000002";
  const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aG0kAAAAASUVORK5CYII=","base64");
@@ -16,9 +16,9 @@ try{
   const path=new URL(route.request().url()).pathname;
   const json=(data:unknown,status=200)=>route.fulfill({status,contentType:"application/json",body:JSON.stringify(data)});
   if(path==="/v1/connector/whatsapp"){await Bun.sleep(1200);return json({status:connected?"CONNECTED":"IDLE",enabled:true,connections:connected?[connection]:[]});}
-  if(connected&&path==="/v1/admin/overview")return json({earnings:{earnedCents:0,availableCents:0,pendingCents:0,sandbox:true},earningsSeries:[],groups:[{id:groupKey,key:groupKey,name:"Comunidade teste",kind:"COMMUNITY",state:"AVAILABLE",members:100,earnedCents:0,pendingCents:0,scheduledCents:0,pendingProposals:[],pastProposals:[]}]});
+  if(connected&&path==="/v1/admin/overview")return json({earnings:{earnedCents:0,availableCents:0,pendingCents:0,sandbox:true},earningsSeries:[],groups:[{id:groupKey,key:groupKey,name:"Comunidade teste",kind:"GROUP",state:"AVAILABLE",members:100,earnedCents:0,pendingCents:0,scheduledCents:0,pendingProposals:[],pastProposals:[]}]});
   if(connected&&path.endsWith("/avatar"))return route.fulfill({status:200,contentType:"image/png",body:png});
-  if(path==="/v1/dashboard/capabilities")return json({owner:false});
+  if(path==="/v1/dashboard/capabilities")return json({owner:connected&&owner});
   return json({error:"UNAUTHORIZED"},401);
  });
  await page.goto("http://127.0.0.1:39002");
@@ -50,6 +50,14 @@ try{
  assert.ok(await page.locator(".mb-group-avatar img").first().evaluate((img:HTMLImageElement)=>img.complete&&img.naturalWidth>0));
  assert.equal(await page.getByText("Não conectado",{exact:true}).count(),0);
  assert.equal(await page.locator("#cloud-token").count(),0);
+ await page.getByRole("button",{name:/Comunidade teste/}).click();
+ await page.getByRole("button",{name:"Configurar anúncios"}).click();
+ const groupForm=page.locator(".mb-group-settings-form");
+ await groupForm.getByText("Programação e frequência",{exact:true}).waitFor();
+ for(const text of ["Repasse e aprovação","Repasse mínimo por anúncio (R$)","Exigir exclusividade no dia da publicação","Exigir revisão adicional","Aprovar automaticamente campanhas pré-pagas elegíveis"]){
+  assert.equal(await groupForm.getByText(text,{exact:true}).count(),0);
+ }
+ await page.getByRole("button",{name:"Configurar anúncios"}).click();
  const statusRequests=()=>requests.filter(r=>r==="GET /v1/connector/whatsapp").length;
  const before=statusRequests();
  await page.waitForTimeout(4500);
@@ -72,6 +80,13 @@ try{
  await page.reload();
  await page.getByText("Dados reais",{exact:true}).waitFor();
  assert.equal(await toggle.isChecked(),false);
+ owner=true;
+ await page.reload();
+ await page.getByRole("tab",{name:"Owner",exact:true}).waitFor();
+ await toggle.check();
+ assert.equal(await page.getByRole("tab",{name:"Owner",exact:true}).count(),0);
+ await toggle.uncheck();
+ await page.getByRole("tab",{name:"Owner",exact:true}).waitFor();
  assert.ok(requests.some(r=>r.startsWith("GET /v1/")));
  assert.ok(requests.every(r=>r.startsWith("GET ")));
  await page.setViewportSize({width:390,height:844});

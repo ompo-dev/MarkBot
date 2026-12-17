@@ -80,10 +80,16 @@ duration, connection fanout and cost; neither is required for this optimization.
 MARKBOT_OWNER_PHONE is the server-side international number (digits only).
 Owner authorization requires an authenticated ADMIN and a matching identity
 from the connected WhatsApp socket or its previously verified encrypted
-session. A requested pairing number is not proof. If unset, the legacy
+session. For Brazilian mobile numbers beginning with 8 or 9 before the
+ninth-digit migration, the verified WhatsApp number can use its complete
+pre-migration form. A requested pairing number is not proof. If unset, the legacy
 MARKBOT_OWNER_ID allowlist remains available for local installations.
 Mock mode never grants Owner permission; all real Owner routes enforce
 the same capability independently of the UI.
+Web group settings no longer expose minimum payout, exclusivity, extra
+review or automatic approval. Saving through this endpoint writes neutral
+values for these options and requires manual approval. Historical rule
+versions and other enrollment workflows are preserved.
 MARKBOT_CONTACT_PHONE configures the public wa.me link at the top of the
 marketplace. It is intentionally separate from the authorization setting.
 The link opens a chat; it does not enable automated replies to third parties.

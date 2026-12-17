@@ -127,7 +127,11 @@ export const Rules = z
     "Regras inválidas",
   );
 export type Rules = z.infer<typeof Rules>;
-export const GroupSettingsInput=z.object({category:Category,geo:Geo,rules:Rules,enabled:z.boolean(),version:z.number().int().positive().optional()}).strict();
+// Web group enrollment exposes only category, format, location and schedule.
+// Keep the shared Rules contract for historical versions and other workflows.
+export const GroupSettingsInput=z.object({category:Category,geo:Geo,rules:Rules,enabled:z.boolean(),version:z.number().int().positive().optional()}).strict().transform(value=>({
+  ...value,rules:{...value.rules,minPayoutCents:0,exclusive:false,extraReview:false,autoApprove:false},
+}));
 export const CampaignInput = z
   .object({
     title: z.string().trim().min(1).max(120),

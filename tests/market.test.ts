@@ -513,7 +513,7 @@ test("web group configuration is scoped, versioned and filters format eligibilit
  const app=buildApp(m,connector,undefined,undefined,new ReadSide(db,""));
  const groupPath="/v1/connector/whatsapp/groups/"+key+"/settings";
  const locale={state:"RS",city:"Cidade de configuração "+id()};
- const settings={category:"FOOD",geo:locale,enabled:true,rules:{...rules,formats:["CTA"],minPayoutCents:900}};
+ const settings={category:"FOOD",geo:locale,enabled:true,rules:{...rules,formats:["CTA"],minPayoutCents:900,exclusive:true,extraReview:true,autoApprove:true}};
  const request=(path:string,token:string|undefined,body?:unknown)=>app.handle(new Request("http://localhost"+path,{
   method:body===undefined?"GET":"PUT",
   headers:{...(token?{Authorization:"Bearer "+token}:{}),...(body===undefined?{}:{"Content-Type":"application/json"})},
@@ -525,7 +525,7 @@ test("web group configuration is scoped, versioned and filters format eligibilit
  expect(created.status).toBe(200);
  const {id:did}=await created.json() as {id:string};
  const configPath="/v1/admin/destinations/"+did+"/settings";
- expect(await (await request(configPath,admin.token)).json()).toMatchObject({state:"ACTIVE",version:1,rules:{formats:["CTA"],minPayoutCents:900}});
+ expect(await (await request(configPath,admin.token)).json()).toMatchObject({state:"ACTIVE",version:1,rules:{formats:["CTA"],minPayoutCents:0,exclusive:false,extraReview:false,autoApprove:false}});
  expect((await request(configPath,other.token)).status).toBe(404);
  const slot={category:"FOOD",geo:locale,scheduledAt:new Date(now+hours(48)).toISOString(),desiredAudience:1000};
  expect(await m.estimateInventory({...slot,creative:{presentation:"TEXT"}})).toMatchObject({count:0,coverage:0});

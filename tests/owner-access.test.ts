@@ -30,6 +30,20 @@ test('owner access can restore the server-saved association for the paired Whats
  expect(savedOwnerPhoneMatches(phone,{id:phone+'@lid'},{})).toBe(false);
  expect(savedOwnerPhoneMatches(phone,{id:'777@g.us'},keys)).toBe(false);
 });
+test('Brazilian legacy mobile identity matches only the complete configured owner number',()=>{
+ const phone='5551987651234',legacy='555187651234';
+ expect(ownerPhoneMatches(phone,{id:legacy+'@s.whatsapp.net'})).toBe(true);
+ expect(ownerPhoneMatches(phone,{id:legacy+':3@s.whatsapp.net'})).toBe(true);
+ expect(ownerPhoneMatches(phone,{id:'777@lid',phoneNumber:legacy+'@s.whatsapp.net'})).toBe(true);
+ expect(savedOwnerPhoneMatches(phone,{id:'777@lid'},{'lid-mapping:777_reverse':legacy})).toBe(true);
+ for(const other of ['555187651235','555287651234','545187651234','87651234','1234']){
+  expect(ownerPhoneMatches(phone,{id:other+'@s.whatsapp.net'})).toBe(false);
+  expect(savedOwnerPhoneMatches(phone,{id:'777@lid'},{'lid-mapping:777_reverse':other})).toBe(false);
+ }
+ expect(ownerPhoneMatches(phone,{id:legacy+'@lid'})).toBe(false);
+ expect(ownerPhoneMatches('5551937651234',{id:'555137651234@s.whatsapp.net'})).toBe(false);
+ expect(ownerPhoneMatches('1551987651234',{id:'155187651234@s.whatsapp.net'})).toBe(false);
+});
 test('advertiser charts preserve measured daily totals and never invent real views',()=>{
  const series=advertiserSeries([{day:'2026-12-03',value:2}],[{day:'2026-12-03',count:4,reach:1000}],null,new Date('2026-12-05T01:00:00Z'));
  expect(series.campaigns).toHaveLength(30);

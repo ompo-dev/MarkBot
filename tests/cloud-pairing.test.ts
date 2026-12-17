@@ -30,7 +30,7 @@ test("cloud pairing grants no private access before QR approval and restores an 
  const factory=()=>{events=new EventEmitter();return {
   ev:events,user:{id:"777:4@lid"},end(){},async logout(){},
   signalRepository:{lidMapping:{
-   getPNForLID:async(lid:string)=>lid==="777@lid"?"15550100000@s.whatsapp.net":null,
+   getPNForLID:async(lid:string)=>lid==="777@lid"?"555187651234@s.whatsapp.net":null,
    getLIDForPN:async()=>null,
   }},
  } as unknown as WASocket;};
@@ -69,16 +69,16 @@ test("cloud pairing grants no private access before QR approval and restores an 
   expect((await gateway.handle(request(root,"GET",browser))).status).toBe(200);
   expect((await gateway.handle(request("/v1/me","GET",browser))).status).toBe(200);
   expect((await market.actor(token)).id).toBe(actor.id);
-  expect(await connector.hasVerifiedOwnerPhone(actor,"15550100000")).toBe(true);
-  expect(await connector.hasVerifiedOwnerPhone(actor,"15550100001")).toBe(false);
-  expect(await connector.hasVerifiedOwnerPhone({...actor,id:randomUUID()},"15550100000")).toBe(false);
-  expect(await connector.hasVerifiedOwnerPhone({...actor,role:"ADVERTISER"},"15550100000")).toBe(false);
+  expect(await connector.hasVerifiedOwnerPhone(actor,"5551987651234")).toBe(true);
+  expect(await connector.hasVerifiedOwnerPhone(actor,"5551987651235")).toBe(false);
+  expect(await connector.hasVerifiedOwnerPhone({...actor,id:randomUUID()},"5551987651234")).toBe(false);
+  expect(await connector.hasVerifiedOwnerPhone({...actor,role:"ADVERTISER"},"5551987651234")).toBe(false);
   const previousOwnerPhone=process.env.MARKBOT_OWNER_PHONE;
   try{
-   process.env.MARKBOT_OWNER_PHONE="15550100000";
+   process.env.MARKBOT_OWNER_PHONE="5551987651234";
    expect(await (await gateway.handle(request("/v1/dashboard/capabilities","GET",browser))).json()).toEqual({owner:true});
    expect((await gateway.handle(request("/v1/owner/overview","GET",browser))).status).toBe(200);
-   process.env.MARKBOT_OWNER_PHONE="15550100001";
+   process.env.MARKBOT_OWNER_PHONE="5551987651235";
    expect(await (await gateway.handle(request("/v1/dashboard/capabilities","GET",browser))).json()).toEqual({owner:false});
    expect((await gateway.handle(request("/v1/owner/overview","GET",browser))).status).toBe(403);
   }finally{if(previousOwnerPhone===undefined)delete process.env.MARKBOT_OWNER_PHONE;else process.env.MARKBOT_OWNER_PHONE=previousOwnerPhone;}
