@@ -5,10 +5,12 @@ RUN apk add --no-cache git ca-certificates
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
 COPY apps/api apps/api
+COPY apps/web/seo apps/web/seo
 COPY packages packages
 COPY services services
 COPY scripts scripts
 COPY tsconfig.json ./
 RUN bun scripts/redact-signal-logs.ts && bun scripts/patch-whatsapp-status.ts && bun scripts/patch-whatsapp-recovery.ts
 USER bun
+RUN bun --no-env-file -e 'await import("./apps/api/index.ts")'
 CMD ["bun","--no-env-file","services/worker/cloud-daemon.ts"]
