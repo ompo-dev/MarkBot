@@ -581,7 +581,19 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
         const {campaigns,series}=await query(async model=>{
           const campaigns=await model.campaignOverviewRows(advActor);
           const created=await all(model.db,"SELECT to_char(created_at AT TIME ZONE 'America/Sao_Paulo','YYYY-MM-DD') AS day,count(*)::int AS value FROM campaigns WHERE advertiser_id=$1 AND created_at>=now()-interval '30 days' GROUP BY 1 ORDER BY 1",[advId]);
-          const published=await all(model.db,"WITH first_publication AS (SELECT p.id,p.members,min(e.occurred_at) AS published_at FROM proposals p JOIN campaigns c ON c.id=p.campaign_id JOIN proposal_events e ON e.proposal_id=p.id WHERE c.advertiser_id=$1 AND e.next_status IN ('PUBLISHED','SETTLED') GROUP BY p.id,p.members) SELECT to_char(published_at AT TIME ZONE 'America/Sao_Paulo','YYYY-MM-DD') AS day,count(*)::int AS count,coalesce(sum(members),0)::bigint AS reach FROM first_publication WHERE published_at>=now()-interval '30 days' GROUP BY 1 ORDER BY 1",[advId]);
+          const published=await all(model.db,`
+            SELECT to_char(published_at AT TIME ZONE 'America/Sao_Paulo','YYYY-MM-DD') AS day,
+                   count(*)::int AS count,coalesce(sum(members),0)::bigint AS reach
+            FROM (
+              SELECT p.members,min(e.occurred_at) AS published_at
+              FROM proposals p
+              JOIN campaigns c ON c.id=p.campaign_id
+              JOIN proposal_events e ON e.proposal_id=p.id
+              WHERE c.advertiser_id=$1 AND e.next_status IN ('PUBLISHED','SETTLED')
+              GROUP BY p.id,p.members
+            ) AS first_publication
+            WHERE published_at>=now()-interval '30 days'
+            GROUP BY 1 ORDER BY 1`,[advId]);
           return {campaigns,series:advertiserSeries(created.map(r=>({day:r.day,value:Number(r.value)})),published.map(r=>({day:r.day,count:Number(r.count),reach:Number(r.reach)})))};
         });
         const summary={totalCampaigns:campaigns.length,totalGroups:campaigns.reduce((n,c)=>n+c.groupsTotal,0),publishedGroups:campaigns.reduce((n,c)=>n+c.groupsPublished,0),potentialReach:campaigns.reduce((n,c)=>n+c.potentialReach,0),totalBudgetCents:campaigns.reduce((n,c)=>n+c.budget_cents,0)};

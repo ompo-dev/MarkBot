@@ -1,5 +1,6 @@
 import { beforeAll, afterAll, expect, test } from "bun:test";
 import { openDb, one, all, type Database } from "../packages/db";
+import {ReadSide} from "../packages/db/read-side";
 import { Market } from "../packages/campaigns/market";
 import {
   categories,
@@ -664,7 +665,7 @@ test("advertiser privacy and creative media authorization", async () => {
 test("dashboard summary pagination preserves totals, privacy and authorized lazy details",async()=>{
  const f=await setup(),other=await setup();
  await m.match(f.adv,f.c.id);
- const app=buildApp(m);
+ const app=buildApp(m,undefined,undefined,undefined,new ReadSide(db,""));
  const get=(path:string,actor:{token:string})=>app.handle(new Request("http://localhost"+path,{headers:{Authorization:"Bearer "+actor.token}}));
  const adv=await get("/v1/advertiser/overview?view=summary&limit=1&search=Pizza",f.adv);expect(adv.status).toBe(200);
  const summary=await adv.json() as any;
