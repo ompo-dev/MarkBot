@@ -66,6 +66,7 @@ export function quoteV2(members:number,shareBps:number,minPayoutCents:number,fac
   requireThat(keys.every(k=>Number.isFinite(factors[k])&&factors[k]>=0&&factors[k]<=1),"INVALID_PRICING_FACTORS",400);
   const score=keys.reduce((n,k)=>n+p.weights[k]*factors[k],0)/10000;
   const premiumBps=Math.round(p.maxPremiumBps*score);
+  const centsPerThousand=p.baseCentsPerThousand*(10000+premiumBps)/10000;
   const denom=10000-shareBps-p.variableBps;
   requireThat(denom>0,"PLACEMENT_INVIAVEL");
   const floor=Math.max(1,Math.ceil((p.fixedCents+p.contributionCents)*10000/denom),Math.ceil(minPayoutCents*10000/shareBps));
@@ -73,10 +74,12 @@ export function quoteV2(members:number,shareBps:number,minPayoutCents:number,fac
   const split=(g:number)=>{const admin=Math.floor(g*shareBps/10000),platform=g-admin,cost=p.fixedCents+Math.ceil(g*p.variableBps/10000);return {admin,platform,cost,contribution:platform-cost}};
   // At cent boundaries rounding may violate the floor by one cent.
   while(split(gross).admin<minPayoutCents||split(gross).contribution<p.contributionCents)gross++;
-  return {gross,...split(gross),shareBps,floor,viable:true,version:2,score,premiumBps,factors:{...factors},parameters:p};
+  return {gross,...split(gross),shareBps,floor,viable:true,version:2,score,premiumBps,centsPerThousand:Math.round(centsPerThousand),factors:{...factors},parameters:p};
 }
 const hourFormatter=new Intl.DateTimeFormat("en-GB",{timeZone:"America/Sao_Paulo",hour:"2-digit",hourCycle:"h23"});
 export function pricingFactors(geo:Geo,scheduledAt:number,now:number,creative?:{presentation?:string;format?:string;media?:unknown[]},scarcity=0,categoryPrecision=0):PricingFactors{
   const hour=Number(hourFormatter.format(new Date(scheduledAt)));
-  return {geo:geo.street?1:geo.neighborhood?.85:geo.city?.65:geo.state?.35:geo.country?.15:geo.continent?.05:0,category:categoryPrecision,scarcity,time:hour>=18&&hour<22?1:hour>=8&&hour<18?.5:0,urgency:Math.max(0,Math.min(1,1-(scheduledAt-now)/86400000/3)),complexity:creative?.format==="CAROUSEL"||creative?.presentation==="CAROUSEL"?1:creative?.presentation==="VIDEO"?.8:creative?.media?.length?.5:creative?.presentation==="LIST"?.3:creative?.presentation==="BUTTONS"||creative?.presentation==="CTA"?.2:0};
+  const depth=geo.street?1:geo.neighborhood?.85:geo.city?.65:geo.state?.35:geo.country?.15:geo.continent?.05:0;
+  const geoPrecision=Math.min(1,.8*depth+.2*geoKeys.filter(key=>geo[key]).length/geoKeys.length);
+  return {geo:geoPrecision,category:categoryPrecision,scarcity,time:hour>=18&&hour<22?1:hour>=8&&hour<18?.5:0,urgency:Math.max(0,Math.min(1,1-(scheduledAt-now)/86400000/3)),complexity:creative?.format==="CAROUSEL"||creative?.presentation==="CAROUSEL"?1:creative?.presentation==="VIDEO"?.8:creative?.media?.length?.5:creative?.presentation==="LIST"?.3:creative?.presentation==="BUTTONS"||creative?.presentation==="CTA"?.2:0};
 }

@@ -95,7 +95,8 @@ test("empty marketplace immediately sends local non-payable QR and copy code aft
 test("automatic Pix checkout waits for approvals, binds owner and sends QR and copy code once",async()=>{
  const f=await setup(),owner=await m.createUser("Pix AI owner","ADMIN"),identity="pix-ai",sent:any[]=[];
  await db.query("INSERT INTO ai_advertiser_profiles(admin_id,advertiser_id) VALUES($1,$2)",[owner.id,f.adv.id]);
- await db.query("INSERT INTO ai_checkout_intents(campaign_id,admin_id,identity_hash,max_cents) VALUES($1,$2,$3,$4)",[f.c.id,owner.id,identity,15000]);
+ const campaign=await m.campaign(db,f.adv,f.c.id);
+ await db.query("INSERT INTO ai_checkout_intents(campaign_id,admin_id,identity_hash,max_cents) VALUES($1,$2,$3,$4)",[f.c.id,owner.id,identity,campaign.budget_cents]);
  const c={selfIdentity:()=>identity,sendSelf:async(_a:unknown,_i:unknown,msg:any)=>{sent.push(msg);return id()},sendRichSelf:async(_a:unknown,_i:unknown,msg:any)=>{sent.push(msg);return id()}} as unknown as ConnectionService;
  await new SelfChat(m,c).consent(owner,true);
  let requests=0;
@@ -470,7 +471,7 @@ async function setup(mode: "SIMULATED" | "ASSISTED" = "SIMULATED") {
     category: "FOOD",
     geo,
     desiredAudience: 1000,
-    budgetCents: 15000,
+    budgetCents: 22000,
     scheduledAt,
     mode,
   });
@@ -684,6 +685,71 @@ test("dashboard summary pagination preserves totals, privacy and authorized lazy
  expect((await group.json() as any).pendingProposals[0].preview.text).toBe("Pizza de teste");
  expect((await get("/v1/admin/destinations/"+f.d.id+"/dashboard",other.admin)).status).toBe(404);
 });
+test("web ad creates one shared campaign and queues its preview for the consented WhatsApp identity",async()=>{
+ const owner=await m.createUser("Web advertiser","ADMIN"),other=await m.createUser("Other web user","ADMIN");
+ const identity="web-consented",sent:{owner:string;identity:string;kind:string;text:string;actions?:string[]}[]=[];
+ let connected:string|null=null;
+ const fake={
+  selfIdentity:()=>identity,
+  hasConnectedIdentity:(_actor:unknown,i:string)=>i===connected,
+  connectedAdmins:()=>connected?[owner]:[],
+  previewCreative:async(a:{id:string},i:string,kind:string,text:string,_link:unknown,_assets:unknown,_label:unknown,options:{actions?:string[]})=>{
+   sent.push({owner:a.id,identity:i,kind,text,actions:options.actions});
+   return id();
+  },
+ } as unknown as ConnectionService;
+ const self=new SelfChat(m,fake),app=buildApp(m,fake,undefined,self);
+ const base="/v1/advertiser/web-campaigns",scheduledAt=new Date(now+hours(72)).toISOString();
+ const input={campaign:{title:"Oferta web",category:"RETAIL",geo:{city:"Gravataí"},desiredAudience:1000,budgetCents:25000,scheduledAt},creative:{presentation:"BUTTONS",text:"Confira a oferta de hoje",actions:["Tenho interesse"]}};
+ const call=(path:string,actor=owner,body?:unknown,key?:string)=>app.handle(new Request("http://localhost"+path,{
+  method:body===undefined?"GET":"POST",headers:{Authorization:"Bearer "+actor.token,...(key?{"Idempotency-Key":key}:{}),...(body===undefined?{}:{"Content-Type":"application/json"})},
+  body:body===undefined?undefined:JSON.stringify(body),
+ }));
+ expect((await call(base,owner,input)).status).toBe(409);
+ await self.consent(owner,true);
+ const rejected=await call(base,owner,{...input,creative:{text:"Imagem alheia",presentation:"IMAGE",media:[{kind:"IMAGE",ref:"a".repeat(64)}]}});
+ expect(rejected.status).toBe(403);
+ const profile=await m.linkedAdvertiser(owner);
+ expect(await m.listCampaigns(profile)).toHaveLength(0);
+ const key=id(),response=await call(base,owner,input,key);
+ expect(response.status).toBe(200);
+ const created=await response.json() as any;
+ expect(created.status).toBe("PREVIEW_READY");
+ expect(created.whatsapp).toBe("PENDING");
+ expect(created.preview.actions).toEqual(input.creative.actions);
+ expect(await (await call(base,owner,input,key)).json()).toEqual(created);
+ expect(await m.listCampaigns(profile)).toHaveLength(1);
+ const campaign=(await m.listCampaigns(profile))[0];
+ expect(campaign.pricing_version).toBe(2);
+ expect((await call(base+"/"+created.id,other)).status).toBe(404);
+ const dashboard=await (await call("/v1/advertiser/overview?campaignId="+created.id)).json() as any;
+ expect(dashboard.campaigns[0].preview).toEqual(created.preview);
+ expect((await one(db,"SELECT count(*)::int AS n FROM payments WHERE campaign_id=$1",[created.id])).n).toBe(0);
+ for(const i of [null,"other-linked-number",identity,identity]){connected=i;await self.flush();}
+ expect(sent).toEqual([{owner:owner.id,identity,kind:"BUTTONS",text:input.creative.text,actions:input.creative.actions}]);
+ expect((await (await call(base+"/"+created.id)).json() as any).whatsapp).toBe("SENT");
+ const approval={revisionId:created.revisionId,hash:created.hash};
+ expect((await call(base+"/"+created.id+"/approve",other,approval)).status).toBe(404);
+ expect((await call(base+"/"+created.id+"/approve",owner,{...approval,hash:"a".repeat(64)})).status).toBe(409);
+ expect((await call(base+"/"+created.id+"/approve",owner,approval)).status).toBe(200);
+ expect((await one(db,"SELECT state,identity_hash FROM ai_checkout_intents WHERE campaign_id=$1",[created.id]))).toEqual({state:"WAITING",identity_hash:identity});
+});
+test("web milheiro rises as location filters narrow",async()=>{
+ const owner=await m.createUser("Pricing advertiser","ADMIN");
+ const app=buildApp(m),scheduledAt=new Date(now+hours(72)).toISOString();
+ const rates=[];
+ for(const geo of [{},{country:"Brasil"},{city:"Gravataí"},{state:"RS",city:"Gravataí"},{state:"RS",city:"Gravataí",neighborhood:"Centro"},{state:"RS",city:"Gravataí",neighborhood:"Centro",street:"Rua Brasil"}]){
+  const response=await app.handle(new Request("http://localhost/v1/advertiser/web-campaigns/estimate",{
+   method:"POST",headers:{Authorization:"Bearer "+owner.token,"Content-Type":"application/json"},
+   body:JSON.stringify({geo,desiredAudience:1000,scheduledAt,presentation:"TEXT"}),
+  }));
+  expect(response.status).toBe(200);
+  const {centsPerThousand,estimatedCents}=await response.json() as {centsPerThousand:number;estimatedCents:number};
+  expect(centsPerThousand).toBeGreaterThan(rates.at(-1)??0);
+  expect(estimatedCents).toBeGreaterThanOrEqual(centsPerThousand);
+  rates.push(centsPerThousand);
+ }
+});
 test("self-chat opt-in, proposal delivery, identity binding and approval replay",async()=>{
  const f=await setup();const messages:string[]=[];let identity="identity-A";
  const fake={selfIdentity:()=>identity,connectedAdmins:()=>[f.admin],sendSelf:async(_a:unknown,_i:unknown,text:string)=>{messages.push(text);return id()}} as unknown as ConnectionService;
@@ -779,7 +845,8 @@ test("full commercial flow, balanced ledger, no duplicate payment or publication
   now += hours(73);
   await m.tick();
   await m.tick();
-  expect((await m.earnings(f.admin)).availableCents).toBe(13500);
+  const adminCents=Math.floor(p.amountCents*0.9);
+  expect((await m.earnings(f.admin)).availableCents).toBe(adminCents);
   const rows = await all(db, "SELECT * FROM ledger WHERE proposal_id=$1", [
     report.placements[0].id,
   ]);
@@ -789,7 +856,7 @@ test("full commercial flow, balanced ledger, no duplicate payment or publication
   expect((await m.payout(f.admin, 1000, "payout:" + f.admin.id)).id).toBe(
     payout.id,
   );
-  expect((await m.earnings(f.admin)).availableCents).toBe(12500);
+  expect((await m.earnings(f.admin)).availableCents).toBe(adminCents-1000);
   await expect(m.payout(f.admin,1001,"payout:"+f.admin.id)).rejects.toThrow("PAYOUT_REQUEST_CONFLICT");
   const otherAdmin=await m.createUser("Payout isolation","ADMIN");
   await expect(m.payout(otherAdmin,1000,"payout:"+f.admin.id)).rejects.toThrow("PAYOUT_REQUEST_CONFLICT");

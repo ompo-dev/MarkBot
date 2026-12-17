@@ -331,11 +331,10 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       command(request,null,a=>m.ack(a,sid.parse(params.id))),
     )
     .post("/v1/media", async ({ request, body }) =>
-      upload(
-        m,
-        await auth(request),
-        z.object({ file: z.instanceof(File) }).parse(body).file,
-      ),
+      {
+        const a=await auth(request),file=z.object({file:z.instanceof(File)}).parse(body).file;
+        return a.role==="ADMIN"?selfChat.webCampaigns.upload(a,file):upload(m,a,file);
+      },
     )
     .get("/v1/media/:ref", async ({ request, params }) =>
       download(m, await auth(request), params.ref),
@@ -362,6 +361,13 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
     .post("/v1/campaigns", async ({ request, body }) =>
       command(request,body,a=>m.createCampaign(a,body)),
     )
+    .post("/v1/advertiser/web-campaigns/estimate",async({request,body})=>selfChat.webCampaigns.price(await auth(request),body))
+    .post("/v1/advertiser/web-campaigns",async({request,body})=>command(request,body,a=>selfChat.webCampaigns.create(a,body)))
+    .get("/v1/advertiser/web-campaigns/:id",async({request,params})=>selfChat.webCampaigns.status(await auth(request),sid.parse(params.id)))
+    .post("/v1/advertiser/web-campaigns/:id/approve",async({request,params,body})=>{
+      const b=z.object({revisionId:sid,hash:z.string().regex(/^[a-f0-9]{64}$/)}).strict().parse(body);
+      return command(request,b,a=>selfChat.webCampaigns.approve(a,sid.parse(params.id),b.revisionId,b.hash));
+    })
     .post(
       "/v1/campaigns/:id/creative-revisions",
       async ({ request, body, params }) =>

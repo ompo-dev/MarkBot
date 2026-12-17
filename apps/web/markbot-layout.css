@@ -35,6 +35,14 @@ body{background:var(--johnbot-bg-canvas);color:var(--johnbot-text-primary);font:
   .mb-workspace-connection .settings-modal-row .ui-item-content{min-width:0;overflow-wrap:anywhere}
 }
 .mb-section{display:grid;gap:var(--johnbot-space-2);min-width:0}
+.mb-compose{padding:16px}
+.mb-compose fieldset{display:grid;gap:12px;min-inline-size:0;margin:0;padding:12px;border:1px solid var(--johnbot-border);border-radius:8px}
+.mb-compose legend{padding-inline:6px;font-weight:600}
+.mb-compose-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:12px}
+.mb-compose-field{display:grid;gap:5px;min-width:0;font-size:13px}
+.mb-compose-field :is(input,select,textarea){box-sizing:border-box;width:100%;min-width:0;padding:8px 10px;border:1px solid var(--johnbot-border-strong);border-radius:6px;background:var(--johnbot-surface);color:inherit;font:inherit;color-scheme:dark}
+.mb-compose-field textarea{resize:vertical}
+.mb-compose-field :is(input,select,textarea):focus-visible{outline:2px solid var(--johnbot-accent);outline-offset:1px}
 .mb-between{display:flex;align-items:center;justify-content:space-between;gap:var(--johnbot-space-2);min-width:0}
 .mb-wrap{flex-wrap:wrap}
 .mb-actions{display:flex;align-items:center;flex-wrap:wrap;gap:var(--johnbot-space-2)}

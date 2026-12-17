@@ -2,7 +2,7 @@ import {createStore} from "zustand/vanilla";
 import {useStore} from "zustand";
 import {useEffect,useCallback} from "react";
 
-export type Api=(path:string,method?:string,body?:unknown)=>Promise<any>;
+export type Api=(path:string,method?:string,body?:unknown,requestKey?:string)=>Promise<any>;
 type Entry={value:unknown;error:string;at:number;retainKey?:string;loading:boolean};
 type State={entries:Record<string,Entry>;generation:number;connection:unknown;connectionError:string;authFailed:boolean};
 const empty:Entry={value:null,error:"",at:0,loading:false};
@@ -42,7 +42,7 @@ export function createDataStore(api:Api){
  const invalidate=(clear=false)=>store.setState(state=>({generation:state.generation+1,authFailed:false,entries:clear?{}:Object.fromEntries(Object.entries(state.entries).map(([path,e])=>[path,{...e,at:0,loading:false}]))}));
  const identities=(value:any)=>JSON.stringify((Array.isArray(value?.connections)?value.connections:[]).filter((c:any)=>c.status==="CONNECTED"||c.saved||c.status==="PAUSED").map((c:any)=>c.id).sort());
  const connection=(value:unknown)=>{const old=store.getState().connection;if(identities(old)!==identities(value))invalidate(true);store.setState({connection:value,connectionError:""});};
- const mutate=async(path:string,method:string,body?:unknown)=>{try{const result=await api(path,method,body);invalidate();return result;}catch(e){invalidate((e as {status?:number})?.status===401);throw e;}};
+ const mutate=async(path:string,method:string,body?:unknown,requestKey?:string)=>{try{const result=await api(path,method,body,requestKey);invalidate();return result;}catch(e){invalidate((e as {status?:number})?.status===401);throw e;}};
  return {store,refresh,mutate,invalidate,connection,connectionError:(message:string)=>store.setState({connectionError:message})};
 }
 export type DataStore=ReturnType<typeof createDataStore>;

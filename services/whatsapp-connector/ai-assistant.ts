@@ -267,7 +267,9 @@ export class SelfAssistant{
     const p=draftPreview(d,this.m.now());if(!p.campaign){step="PRICE";return render("Revise as condições da campanha.");}
     const campaign=recurring?CampaignInput.parse({...p.campaign,recurringSlots:slots}):p.campaign;
     const code=randomBytes(4).toString("hex");
-    const msg=p.summary+(recurring?"\nRecorrência: "+slots.length+" horários. Orçamento total dividido entre ocorrências; meta de alcance por horário.":"\nPublicação única dentro da janela escolhida.")+(auto?"\nValor estimado; alcance potencial, sem garantia de visualizações.":"")+"\n\nConfirmar pagamento antecipado de teste de "+brl(p.campaign.budgetCents)+"? Distribuição após pagamento. Saldo não utilizado será destinado à devolução."
+    const at=time(p.campaign.scheduledAt);
+    const milheiro=pricing.version===2?quoteV2(1000,1000,0,pricingFactors(d.geo,at,this.m.now(),cr,0,1),pricing.parameters).centsPerThousand:quote(1000,d.geo,1000,0).gross;
+    const msg=p.summary+"\nMilheiro de referência: "+brl(milheiro)+(recurring?"\nRecorrência: "+slots.length+" horários. Orçamento total dividido entre ocorrências; meta de alcance por horário.":"\nPublicação única dentro da janela escolhida.")+(auto?"\nValor estimado; alcance potencial, sem garantia de visualizações.":"")+"\n\nConfirmar pagamento antecipado de teste de "+brl(p.campaign.budgetCents)+"? Distribuição após pagamento. Saldo não utilizado será destinado à devolução."
     return show(prefix+msg,[opt("Confirmar","confirmar "+code),opt("Editar","MB_FINAL_EDIT"),opt("Cancelar","MB_CANCEL")],true,{type:"CAMPAIGN",campaign,schedulePreference:scheduleLabel(d),scheduleSlots:slots,pricingVersion:pricing.version,targetId,maximizeBudget:!d.desiredAudience,upfront:true,creative:cr},code);
    }
    case "ADS":{const rows=await this.m.listCampaigns(await this.advertiser(a));ctx.rows=rows.map(r=>({id:r.id,title:r.title,status:campaignStatusLabel(r.status)}));return show(prefix+(rows.length?"Meus anúncios":"Você ainda não tem campanhas."),page(ctx.rows,"MB_CAM_",r=>r.title+" · "+r.status));}
@@ -564,8 +566,7 @@ export class SelfAssistant{
  }
  private async save(a:Actor,i:string,h:unknown[],out:string,p:unknown,code:string|null,draft:unknown=null,role:string|null=null,campaign:string|null=null,step:string="ROOT",ctx:unknown={}){await this.m.db.query("INSERT INTO ai_self_sessions(admin_id,identity_hash,history,last_reply_id,pending,pending_code,draft,flow_role,active_campaign_id,flow_step,flow_context,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now()+interval '15 minutes') ON CONFLICT(admin_id,identity_hash) DO UPDATE SET history=excluded.history,last_reply_id=excluded.last_reply_id,pending=excluded.pending,pending_code=excluded.pending_code,draft=excluded.draft,flow_role=excluded.flow_role,active_campaign_id=excluded.active_campaign_id,flow_step=excluded.flow_step,flow_context=excluded.flow_context,expires_at=excluded.expires_at",[a.id,i,JSON.stringify(h),out,p?JSON.stringify(p):null,code,draft?JSON.stringify(draft):null,role,campaign,step,JSON.stringify(ctx)])}
  private async advertiser(a:Actor):Promise<Actor>{
- const row=await this.m.db.tx(async q=>{let profile=await one(q,"SELECT advertiser_id FROM ai_advertiser_profiles WHERE admin_id=$1",[a.id]);if(!profile){const advertiser=id();await q.query("INSERT INTO users(id,name,role,token_hash,verified_at) VALUES($1,$2,'ADVERTISER',$3,now())",[advertiser,"Anunciante vinculado ao administrador",hash(randomBytes(32).toString("hex"))]);await q.query("INSERT INTO ai_advertiser_profiles(admin_id,advertiser_id) VALUES($1,$2)",[a.id,advertiser]);profile={advertiser_id:advertiser}}return profile});
- return {id:row.advertiser_id,role:"ADVERTISER",name:"Anunciante"};
+ return this.m.linkedAdvertiser(a);
  }
  private async execute(a:Actor,p:any){
  if(p.type==="CHECKOUT"){const r=await this.m.checkout(await this.advertiser(a),p.id,p.hash);return "Cobrança SANDBOX: "+brl(r.amountCents)+" · "+r.providerRef+". Aguardando confirmação do operador de teste."}
@@ -575,17 +576,18 @@ export class SelfAssistant{
  if(p.type==="RULES"){const r=await this.m.updateRules(a,p.id,Rules.parse(p.rules));return "Regras atualizadas. Vigência: "+r.effectiveAt}
  if(p.type==="CAMPAIGN"){
  const c=CampaignInput.parse(p.campaign),creative=Creative.parse(p.creative);requireThat(c.mode==="SIMULATED"&&time(c.scheduledAt)>this.m.now()+hours(12),"CAMPANHA_INVALIDA");
- const cid=id();await this.m.db.tx(async q=>{let profile=await one(q,"SELECT advertiser_id FROM ai_advertiser_profiles WHERE admin_id=$1",[a.id]);if(!profile){const advertiser=id();await q.query("INSERT INTO users(id,name,role,token_hash,verified_at) VALUES($1,$2,'ADVERTISER',$3,now())",[advertiser,"Anunciante vinculado ao administrador",hash(randomBytes(32).toString("hex"))]);await q.query("INSERT INTO ai_advertiser_profiles(admin_id,advertiser_id) VALUES($1,$2)",[a.id,advertiser]);profile={advertiser_id:advertiser}}
+ const cid=id(),profile=await this.advertiser(a);
+ await this.m.db.tx(async q=>{
  const pricing=await this.m.pricingConfig(q,p.pricingVersion??1);
- await q.query("INSERT INTO campaigns(id,advertiser_id,title,category,geo,desired_audience,budget_cents,scheduled_at,mode,status,target_destination_id,maximize_budget,schedule_preference,pricing_version,geo_match) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'SIMULATED','PREVIEW_READY',$9,$10,$11,$12,$13)",[cid,profile.advertiser_id,c.title,c.category,JSON.stringify(c.geo),c.desiredAudience,c.budgetCents,c.scheduledAt,null,!!p.maximizeBudget,typeof p.schedulePreference==="string"?p.schedulePreference.slice(0,500):null,pricing.version,JSON.stringify(geoSearchKey(c.geo))]);
+ await q.query("INSERT INTO campaigns(id,advertiser_id,title,category,geo,desired_audience,budget_cents,scheduled_at,mode,status,target_destination_id,maximize_budget,schedule_preference,pricing_version,geo_match) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'SIMULATED','PREVIEW_READY',$9,$10,$11,$12,$13)",[cid,profile.id,c.title,c.category,JSON.stringify(c.geo),c.desiredAudience,c.budgetCents,c.scheduledAt,null,!!p.maximizeBudget,typeof p.schedulePreference==="string"?p.schedulePreference.slice(0,500):null,pricing.version,JSON.stringify(geoSearchKey(c.geo))]);
  const slots=z.array(z.iso.datetime({offset:true})).max(744).parse(p.scheduleSlots??[c.scheduledAt]).filter(s=>time(s)>this.m.now()+hours(12));
  requireThat(slots.includes(c.scheduledAt),"BOOKING_CUTOFF");
  if(c.recurringSlots){const {saveOccurrences}=await import("../../packages/campaigns/recurrence");await saveOccurrences(q,cid,c.scheduledAt,c.recurringSlots,c.budgetCents,this.m.now());}
  for(const slot of new Set(slots))await q.query("INSERT INTO campaign_windows(id,campaign_id,starts_at,ends_at) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",[id(),cid,slot,new Date(time(slot)+60000).toISOString()]);
- let total=0;for(const asset of creative.media){const owned=await one(q,"SELECT bytes FROM media WHERE ref=$1 AND user_id=$2 AND kind=$3",[asset.ref,profile.advertiser_id,asset.kind]);requireThat(owned,"MEDIA_NOT_OWNED",403);total+=owned.bytes;}requireThat(total<=40*1024*1024,"CREATIVE_MEDIA_TOTAL_LIMIT",400);
+ let total=0;for(const asset of creative.media){const owned=await one(q,"SELECT bytes FROM media WHERE ref=$1 AND user_id=$2 AND kind=$3",[asset.ref,profile.id,asset.kind]);requireThat(owned,"MEDIA_NOT_OWNED",403);total+=owned.bytes;}requireThat(total<=40*1024*1024,"CREATIVE_MEDIA_TOTAL_LIMIT",400);
  await q.query("INSERT INTO creatives(id,campaign_id,revision,content,content_hash) VALUES($1,$2,1,$3,$4)",[id(),cid,JSON.stringify(creative),hash(canonicalJson(creative))]);
  await this.m.event(q,a.id,"AI_CAMPAIGN_DRAFT_CREATED",cid)});
- const profile=await this.advertiser(a),preview=await this.m.preview(profile,cid);
+ const preview=await this.m.preview(profile,cid);
  await this.m.approveCreative(profile,cid,preview.id,preview.hash);
  if(p.upfront)return "Pedido de teste criado.\nID: "+cid;
  try{const match=await this.m.match(profile,cid);return "Campanha sandbox criada e criativo aprovado: "+c.title+"\nID: "+cid+"\n"+(match.offers?match.offers+" proposta(s) enviadas aos administradores para aprovação. Digite cotação quando houver aprovação ou status para acompanhar.":"Buscando espaços compatíveis. Avisarei quando houver disponibilidade.")+"\nNenhum anúncio ou pagamento real."}catch{return "Campanha sandbox criada e criativo aprovado: "+c.title+"\nID: "+cid+"\nBusca pendente; acompanhe o status. Nenhum anúncio ou pagamento real."}

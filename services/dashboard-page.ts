@@ -29,7 +29,7 @@ export function adminDashboardPage<T extends {groups:Row[]}>(data:T,q:Params){
 }
 export function advertiserDashboardPage<T extends {campaigns:Row[]}>(data:T,q:Params){
  const o=options(q);
- const rows=data.campaigns.filter(c=>String(c.title).toLocaleLowerCase("pt-BR").includes(o.search)&&(!o.filter||o.filter==="all"||(o.filter==="published"?c.groupsPublished>0:o.filter==="active"?c.groupsActive>0:(c.status??c.state)==="DRAFT")));
+ const rows=data.campaigns.filter(c=>String(c.title).toLocaleLowerCase("pt-BR").includes(o.search)&&(!o.filter||o.filter==="all"||(o.filter==="published"?c.groupsPublished>0:o.filter==="active"?c.groupsActive>0:["DRAFT","PREVIEW_READY"].includes(c.status??c.state))));
  rows.sort((a,b)=>o.sort==="budget"?b.budget_cents-a.budget_cents:o.sort==="reach"?b.potentialReach-a.potentialReach:collator.compare(a.title,b.title));
  return {...data,page:{total:data.campaigns.length,filtered:rows.length,more:rows.length>o.limit},campaigns:rows.slice(0,o.limit).map(c=>({id:c.id,title:c.title,status:c.status??c.state,mode:c.mode,budget_cents:c.budget_cents,groupsTotal:c.groupsTotal,groupsPublished:c.groupsPublished,groupsActive:c.groupsActive,potentialReach:c.potentialReach}))};
 }

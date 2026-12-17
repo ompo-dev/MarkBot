@@ -84,6 +84,22 @@ export class Market {
     );
     return { id: uid, name, role, token };
   }
+  async linkedAdvertiser(a:Actor):Promise<Actor>{
+    this.role(a,"ADMIN");
+    const existing=await one(this.db,"SELECT advertiser_id FROM ai_advertiser_profiles WHERE admin_id=$1",[a.id]);
+    if(existing)return {id:existing.advertiser_id,role:"ADVERTISER",name:"Anunciante"};
+    return this.scoped("advertiser-profile:"+a.id,async q=>{
+      // The parent row also serializes the first use across web and WhatsApp.
+      await q.query("SELECT id FROM users WHERE id=$1 FOR UPDATE",[a.id]);
+      const linked=await one(q,"SELECT advertiser_id FROM ai_advertiser_profiles WHERE admin_id=$1",[a.id]);
+      const advertiserId=linked?.advertiser_id??id();
+      if(!linked){
+        await q.query("INSERT INTO users(id,name,role,token_hash,verified_at) VALUES($1,$2,'ADVERTISER',$3,now())",[advertiserId,"Anunciante vinculado ao administrador",hash(randomBytes(32).toString("hex"))]);
+        await q.query("INSERT INTO ai_advertiser_profiles(admin_id,advertiser_id) VALUES($1,$2)",[a.id,advertiserId]);
+      }
+      return {id:advertiserId,role:"ADVERTISER",name:"Anunciante"};
+    });
+  }
   async event(q: Query, a: string | null, action: string, resource: string) {
     const eventId=id();
     await q.query(
@@ -106,7 +122,7 @@ export class Market {
     );
   }
   async pricingConfig(q:Query,selectedVersion?:number){
-    const version=selectedVersion??Number(process.env.MARKBOT_PRICING_VERSION??1);
+    const version=selectedVersion??Number(process.env.MARKBOT_PRICING_VERSION??2);
     requireThat(version===1||version===2,"UNKNOWN_PRICING_VERSION");
     const row=await one(q,"SELECT parameters FROM pricing_parameters WHERE version=$1",[version]);
     requireThat(row,"PRICING_PARAMETERS_MISSING");
@@ -349,14 +365,16 @@ export class Market {
       [a.id, iso(this.now())],
     );
   }
-  async createCampaign(a: Actor, input: unknown) {
+  async createCampaign(a: Actor, input: unknown, initial?:{
+    creative:Creative; enqueue:(q:Query,cid:string,revisionId:string)=>Promise<void>;
+  }) {
     this.role(a, "ADVERTISER");
     this.dev();
     const x = CampaignInput.parse(input);
     requireThat(time(x.scheduledAt) > this.now() + hours(12), "BOOKING_CUTOFF");
     const cid = id();
     const config=await this.pricingConfig(this.db);
-    await this.scoped("campaign:"+cid,async q=>{
+    return this.scoped("campaign:"+cid,async q=>{
     await q.query(
       "INSERT INTO campaigns(id,advertiser_id,title,category,geo,desired_audience,budget_cents,scheduled_at,mode,pricing_version,geo_match) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
       [
@@ -375,12 +393,17 @@ export class Market {
     );
     await q.query("INSERT INTO campaign_windows(id,campaign_id,starts_at,ends_at) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",[id(),cid,x.scheduledAt,iso(time(x.scheduledAt)+60000)]);
     await saveOccurrences(q,cid,x.scheduledAt,x.recurringSlots,x.budgetCents,this.now());
+    if(!initial)return {id:cid,status:"DRAFT" as const};
+    const revision=await this.addCreativeInTransaction(q,a,cid,initial.creative);
+    await initial.enqueue(q,cid,revision.id);
+    return {id:cid,status:revision.status,revisionId:revision.id,hash:revision.hash};
     });
-    return { id: cid, status: "DRAFT" };
   }
   async addCreative(a: Actor, cid: string, input: unknown) {
     const x = Creative.parse(input);
-    return this.scoped("campaign:"+cid,async (q) => {
+    return this.scoped("campaign:"+cid,q=>this.addCreativeInTransaction(q,a,cid,x));
+  }
+  private async addCreativeInTransaction(q:Query,a:Actor,cid:string,x:Creative){
       const c = await this.campaign(q, a, cid);
       requireThat(
         [
@@ -433,9 +456,8 @@ export class Market {
           link: x.link,
           media: x.media,
         },
-        status: "PREVIEW_READY",
+        status: "PREVIEW_READY" as const,
       };
-    });
   }
   async cancelCampaign(a:Actor,cid:string){
     return this.scoped("campaign:"+cid,async q=>{
@@ -485,7 +507,7 @@ export class Market {
       return {id:rid};
     });
   }
-  async approveCreative(a: Actor, cid: string, rid: string, digest: string) {
+  async approveCreative(a: Actor, cid: string, rid: string, digest: string, onApproval?:(q:Query,campaign:Row)=>Promise<void>) {
     return this.scoped("campaign:"+cid,async (q) => {
       const c = await this.campaign(q, a, cid);
       requireThat(c.status === "PREVIEW_READY", "INVALID_STATE");
@@ -498,6 +520,7 @@ export class Market {
         r && r.id === rid && r.content_hash === digest,
         "PREVIEW_CHANGED",
       );
+      if(onApproval)await onApproval(q,c);
       await q.query(
         "UPDATE creatives SET approved_at=$2,approved_by=$3 WHERE id=$1",
         [rid, iso(this.now()), a.id],
@@ -729,12 +752,12 @@ export class Market {
   async notifications(a: Actor) {
     return all(
       this.db,
-      "SELECT * FROM outbox WHERE user_id=$1 ORDER BY created_at DESC LIMIT 100",
+      "SELECT * FROM outbox WHERE user_id=$1 AND kind<>'WEB_CAMPAIGN_PREVIEW' ORDER BY created_at DESC LIMIT 100",
       [a.id],
     );
   }
   async ack(a: Actor, nid: string) {
-    const scope=await one(this.db,"SELECT p.campaign_id FROM outbox o LEFT JOIN proposals p ON p.id=o.proposal_id WHERE o.id=$1 AND o.user_id=$2",[nid,a.id]);
+    const scope=await one(this.db,"SELECT p.campaign_id FROM outbox o LEFT JOIN proposals p ON p.id=o.proposal_id WHERE o.id=$1 AND o.user_id=$2 AND o.kind<>'WEB_CAMPAIGN_PREVIEW'",[nid,a.id]);
     requireThat(scope,"NOT_FOUND",404);
     return this.scoped(scope.campaign_id?"campaign:"+scope.campaign_id:"notification:"+nid,async (q) => {
       const n = await one(

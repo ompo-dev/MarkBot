@@ -5,9 +5,12 @@ import type {ConnectionService} from "./connection-service";
 import {readOwnedMedia} from "../../packages/campaigns/media";
 import {nativeButtons,type RichKind,type RichVariant} from "./rich";
 import {SelfAssistant} from "./ai-assistant";
+import {WebCampaigns} from "./web-campaigns";
 export class SelfChat {
  private assistant:SelfAssistant;
+ readonly webCampaigns:WebCampaigns;
  constructor(private market:Market,private connector:ConnectionService){
+  this.webCampaigns=new WebCampaigns(market,connector);
   const assistant=this.assistant=new SelfAssistant(market,connector);
   connector.onSelfAI=(a,i,e,t,q)=>assistant.receive(a,i,e,t,q);
   connector.onSelfMedia=(a,i,e,k,load)=>assistant.receiveMedia(a,i,e,k,load);
@@ -64,10 +67,10 @@ export class SelfChat {
   if(await this.enabled(a,identity))await this.connector.sendSelf(a,identity,"MarkBot · resposta\n"+reply);
  }
  async flush(){
-  await this.assistant.flush();
   for(const a of this.connector.connectedAdmins()){
    const identity=await this.activeIdentity(a);
    if(!identity||!await this.enabled(a,identity))continue;
+   await this.webCampaigns.flush(a,identity);
    await this.revokeClosed(a,identity);
    const offers=await all(this.market.db,"SELECT o.id,o.proposal_id,p.gross_cents,p.admin_cents,p.share_bps,p.slot_at,p.expires_at,d.name,c.title,c.mode,c.advertiser_id,r.content FROM outbox o JOIN proposals p ON p.id=o.proposal_id JOIN destinations d ON d.id=p.destination_id JOIN campaigns c ON c.id=p.campaign_id JOIN creatives r ON r.id=p.revision_id WHERE o.user_id=$1 AND o.kind='PROPOSAL' AND p.admin_id=$1 AND p.status='OFFERED' AND p.expires_at>now() AND NOT EXISTS(SELECT 1 FROM self_chat_receipts x WHERE x.admin_id=$1 AND x.identity_hash=$2 AND x.event_id=o.id AND x.direction='OUT') ORDER BY o.created_at LIMIT 5",[a.id,identity]);
    for(const p of offers){
@@ -88,6 +91,7 @@ export class SelfChat {
     catch{await this.finish(a,identity,p.id,"OUT","UNCERTAIN")}
    }
   }
+  await this.assistant.flush();
  }
  private async offerOpen(pid:string){return !!await one(this.market.db,"SELECT id FROM proposals WHERE id=$1 AND status='OFFERED' AND expires_at>now() AND slot_at>now()+interval '6 hours'",[pid]);}
  private async recordMessage(a:Actor,identity:string,p:{id:string;proposal_id:string},transportId:string,kind:"APPROVAL"|"MEDIA"){
