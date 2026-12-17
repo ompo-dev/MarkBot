@@ -16,7 +16,7 @@ import {renderButtonPreview,type PreviewButton} from "./preview-image";
 import {BrazilPhone,verifiedBrazilPhone} from "../../packages/domain/brazil-phone";
 import {MARKBOT_OFFICIAL_PHONE} from "../../packages/domain/official-contact";
 type Status="IDLE"|"WAITING"|"CONNECTED"|"RECONNECTING"|"DISCONNECTED"|"FAILED"|"PAUSED";
-type Session={id:string;storeKey?:string;owner:string;status:Status;qr:string|null;code:string|null;error:string|null;expiresAt:number;socket?:WASocket;timer?:ReturnType<typeof setTimeout>;auth?:Awaited<ReturnType<SessionStore["auth"]>>;attempts:number;lastDisconnectCode?:number;lastDisconnectAt?:number;selected:Map<string,Destination>;groups:Map<string,Destination>;phone?:string;codeRequested:boolean;loadedAt?:number;lastIdentity?:string;resuming?:boolean;pairingRestart?:boolean};
+type Session={id:string;storeKey?:string;owner:string;status:Status;qr:string|null;code:string|null;error:string|null;expiresAt:number;socket?:WASocket;timer?:ReturnType<typeof setTimeout>;auth?:Awaited<ReturnType<SessionStore["auth"]>>;attempts:number;lastDisconnectCode?:number;lastDisconnectAt?:number;selected:Map<string,Destination>;groups:Map<string,Destination>;phone?:string;codeRequested:boolean;loadedAt?:number;lastIdentity?:string;resuming?:boolean;pairingRestart?:boolean;pairedConsentRecorded?:boolean};
 type Factory=(auth:AuthenticationState)=>WASocket|Promise<WASocket>;
 const logger=pino({level:process.env.MARKBOT_WHATSAPP_LOG_LEVEL??"warn"});
 let cachedWebVersion:{version:Awaited<ReturnType<typeof fetchLatestWaWebVersion>>["version"];until:number}|undefined;
@@ -57,6 +57,7 @@ export class ConnectionService {
   return [...map.values()].find(s=>s.status==="CONNECTED"&&this.selfJid(s)&&hash(this.selfJid(s)!)===identity);
  }
  onSelfCommand?: (actor:Actor,identity:string,eventId:string,command:string)=>Promise<void>;
+ onPaired?: (actor:Actor,identity:string)=>Promise<void>;
  onSelfAI?: (actor:Actor,identity:string,eventId:string,command:string,quoted?:string)=>Promise<void>;
  onOfficialMessage?: (input:{owner:Actor;peer:string;eventId:string;text:string;quoted?:string;customer?:{actor:Actor;identity:string};reply:(message:string|AnyMessageContent)=>Promise<string>})=>Promise<void>;
  officialConversationChannel=false;
@@ -75,6 +76,14 @@ export class ConnectionService {
  private async phoneFor(s:Session){
   try{return await this.ownContactPhone(this.actorFor(s),s.id);}catch{return null;}
  }
+ private async protectedOfficial(owner:string,cid:string,s?:Session){
+  if(!this.officialConversationChannel)return false;
+  if(s?.socket&&this.officialSockets.has(s.socket))return true;
+  if(s?.status==="CONNECTED"&&await this.phoneFor(s)===MARKBOT_OFFICIAL_PHONE)return true;
+  const saved=await this.store.load(owner,cid);
+  return !!saved&&savedOwnerPhoneMatches(MARKBOT_OFFICIAL_PHONE,saved.creds.me,saved.keys);
+ }
+ async officialReady(){return !!await this.officialConnection();}
  private async customerForPeer(official:WASocket,peer:string){
   // Resolve a LID via the official socket's authenticated mapping. Never
   // identify a customer by an arbitrary number written in message text.
@@ -101,6 +110,15 @@ export class ConnectionService {
   return {socket:official.socket,jid};
  }
  async conversationReady(a:Actor,identity:string){try{await this.conversationTarget(a,identity);return true;}catch{return false;}}
+ async verifiedConsentAliases(a:Actor,identity:string){
+  const s=this.byIdentity(a.id,identity),socket=s?.socket;
+  if(!s||!socket)return [];
+  const aliases=new Set(selfAddresses(socket.user?.id,socket.user?.lid,socket.user?.phoneNumber));
+  const phone=await this.phoneFor(s);
+  if(phone){aliases.add(phone+"@s.whatsapp.net");const old=/^(55\d{2})9([6-9]\d{7})$/.exec(phone);if(old)aliases.add(old[1]+old[2]+"@s.whatsapp.net");}
+  if(!this.current(s)||s.socket!==socket||s.status!=="CONNECTED")return [];
+  return [...aliases].map(hash).filter(x=>x!==identity);
+ }
  async groupsForIdentity(a:Actor,identity:string){const s=this.byIdentity(a.id,identity);requireThat(s,"NOT_CONNECTED");return this.groups(a,s.id);}
  onSelfMedia?: (actor:Actor,identity:string,eventId:string,kind:"IMAGE"|"VIDEO",load:()=>Promise<File>)=>Promise<void>;
  onSelfMediaBatch?: (actor:Actor,identity:string,items:MediaItem[])=>Promise<void>;
@@ -397,7 +415,7 @@ export class ConnectionService {
  if(u.isNewLogin&&s.status==="WAITING"&&!s.resuming){s.pairingRestart=true;s.qr=null;s.code=null;}
  if(u.connection==="open")this.stopTimer(s);
  if(u.qr&&s.status==="WAITING"){s.qr=u.qr;if(s.phone&&!s.codeRequested){s.codeRequested=true;s.code=await socket.requestPairingCode(s.phone);s.qr=null}}
- if(u.connection==="open"){const jid=this.selfJid(s);requireThat(jid,"ACCOUNT_IDENTITY_UNAVAILABLE");if(this.allSessions().some(other=>other!==s&&other.status==="CONNECTED"&&this.selfJid(other)===jid)){s.status="FAILED";s.error="ACCOUNT_ALREADY_LINKED";await this.stop(s);return}await s.auth!.activate();const identity=hash(jid);s.lastIdentity=identity;const selected=await this.destinations.load(s.owner,identity);if(!this.current(s)||s.socket!==socket)return;s.selected=selected;s.status="CONNECTED";s.pairingRestart=false;s.qr=null;s.code=null;s.error=null;s.attempts=0;s.loadedAt=undefined;this.stopTimer(s);logger.warn({connectionId:s.id,status:s.status},"WhatsApp connection ready for MarkBot")}
+ if(u.connection==="open"){const jid=this.selfJid(s);requireThat(jid,"ACCOUNT_IDENTITY_UNAVAILABLE");if(this.allSessions().some(other=>other!==s&&other.status==="CONNECTED"&&this.selfJid(other)===jid)){s.status="FAILED";s.error="ACCOUNT_ALREADY_LINKED";await this.stop(s);return}await s.auth!.activate();const identity=hash(jid);s.lastIdentity=identity;const selected=await this.destinations.load(s.owner,identity);if(!this.current(s)||s.socket!==socket)return;s.selected=selected;if(!s.resuming&&!s.pairedConsentRecorded&&this.onPaired){try{await this.onPaired(this.actorFor(s),identity);s.pairedConsentRecorded=true;}catch{logger.warn({connectionId:s.id},"Pairing consent persistence failed");}}if(!this.current(s)||s.socket!==socket)return;s.status="CONNECTED";s.pairingRestart=false;s.qr=null;s.code=null;s.error=null;s.attempts=0;s.loadedAt=undefined;this.stopTimer(s);logger.warn({connectionId:s.id,status:s.status},"WhatsApp connection ready for MarkBot")}
  if(u.connection==="close"){
  s.socket=undefined;s.qr=null;s.code=null;s.groups.clear();s.selected.clear();const code=(u.lastDisconnect?.error as {output?:{statusCode?:number}}|undefined)?.output?.statusCode;s.lastDisconnectCode=code;s.lastDisconnectAt=Date.now();
  if(code===405)cachedWebVersion=undefined;
@@ -455,9 +473,11 @@ export class ConnectionService {
  newMessageId(a:Actor,connectionId?:string){const s=this.pick(a.id,connectionId);this.admin(a);requireThat(s?.status==="CONNECTED"&&s.socket,"NOT_CONNECTED");return generateMessageIDV2(s.socket.user?.id)}
  async sendSelectedTest(a:Actor,identity:string,key:string,messageId:string){requireThat(this.enabled(),"LAB_DISABLED",403);const s=this.byIdentity(a.id,identity),socket=s?.socket,g=await this.selectedDestination(a,key);requireThat(s&&socket&&this.current(s)&&s.socket===socket&&s.selected.has(key),"NOT_CONNECTED");const sent=await socket.sendMessage(g.id,{text:"MarkBot · mensagem de laboratório autorizada pelo administrador. Não é uma campanha comercial.",linkPreview:null},{messageId,useCachedGroupMetadata:false});requireThat(sent?.key.id===messageId,"LAB_SEND_UNCERTAIN");return messageId}
  async deselect(a:Actor,key:string){this.admin(a);const s=this.findSessionForGroup(a.id,key),identity=s?.status==="CONNECTED"?hash(this.selfJid(s)!):null;requireThat(s&&identity,"NOT_CONNECTED");await this.destinations.remove(a.id,identity,key);s.selected.delete(key);return this.status(a,s.id)}
- async pause(a:Actor,connectionId?:string){this.admin(a);const s=this.pick(a.id,connectionId);requireThat(s,"NOT_CONNECTED",404);await this.store.setResumeEnabled(a.id,s.storeKey??s.id,false);s.status="PAUSED";await this.stop(s);return this.view(s)}
+ async pause(a:Actor,connectionId?:string){this.admin(a);const s=this.pick(a.id,connectionId);requireThat(s,"NOT_CONNECTED",404);requireThat(!await this.protectedOfficial(a.id,s.storeKey??s.id,s),"OFFICIAL_SESSION_PROTECTED",403);await this.store.setResumeEnabled(a.id,s.storeKey??s.id,false);s.status="PAUSED";await this.stop(s);return this.view(s)}
  async disconnect(a:Actor,connectionId?:string){this.admin(a);
   if(connectionId==="all"){
+   for(const s of this.ownerMap(a.id)?.values()??[])requireThat(!await this.protectedOfficial(a.id,s.storeKey??s.id,s),"OFFICIAL_SESSION_PROTECTED",403);
+   for(const cid of await this.store.list(a.id))requireThat(!await this.protectedOfficial(a.id,cid),"OFFICIAL_SESSION_PROTECTED",403);
    const map=this.ownerMap(a.id);if(map){for(const s of [...map.values()]){map.delete(s.id);await this.stop(s,true);await this.store.remove(a.id,s.id);}this.sessions.delete(a.id);}
    for(const cid of await this.store.list(a.id))await this.store.remove(a.id,cid);
    await this.destinations.clear(a.id);
@@ -466,6 +486,8 @@ export class ConnectionService {
   const map=this.ownerMap(a.id);
   const s=this.pick(a.id,connectionId);
   const cid=connectionId??s?.id;
+  if(s||cid)requireThat(!await this.protectedOfficial(a.id,s?.storeKey??cid!,s),"OFFICIAL_SESSION_PROTECTED",403);
+  else for(const saved of await this.store.list(a.id))requireThat(!await this.protectedOfficial(a.id,saved),"OFFICIAL_SESSION_PROTECTED",403);
   if(s){map?.delete(s.id);if(!map?.size)this.sessions.delete(a.id);await this.stop(s,true);}
   const sk=s?.storeKey??cid;
   if(sk)await this.store.remove(a.id,sk);

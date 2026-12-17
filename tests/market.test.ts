@@ -542,7 +542,7 @@ test("past dates and hours are distinguished from minimum lead time, including s
   now+=hours(15);await f.send("Confirmar");expect((await f.state()).flow_step).toBe("DATE");expect(f.out.at(-1)).toContain("já passaram");
  }finally{now=original;}
 });
-async function setup(mode: "SIMULATED" | "ASSISTED" = "SIMULATED") {
+async function setup(mode: "SIMULATED" | "ASSISTED" = "SIMULATED",budgetCents=22000) {
   const geo = {
     continent: "América do Sul",
     country: "Brasil",
@@ -570,7 +570,7 @@ async function setup(mode: "SIMULATED" | "ASSISTED" = "SIMULATED") {
     category: "FOOD",
     geo,
     desiredAudience: 1000,
-    budgetCents: 22000,
+    budgetCents,
     scheduledAt,
     mode,
   });
@@ -691,6 +691,13 @@ test("self-chat consent follows the explicitly selected connected identity",asyn
   await self.test(a);
   expect(sent).toEqual(["identity-second"]);
   expect((await one(db,"SELECT identity_hash FROM self_chat_consent WHERE admin_id=$1",[a.id])).identity_hash).toBe("identity-second");
+  await self.consent(a,true,"first");
+  expect((await self.status(a,"first")).enabled).toBe(true);
+  expect((await self.status(a,"second")).enabled).toBe(true);
+  await self.consent(a,false,"first");
+  expect((await self.status(a,"first")).enabled).toBe(false);
+  expect((await self.status(a,"second")).enabled).toBe(true);
+  expect((await self.status(a)).enabled).toBe(true);
 });
 test("batched reports preserve the single-report data and scope",async()=>{
   const f=await setup(),other=await setup();
@@ -870,7 +877,7 @@ test("web ad creates one shared campaign and queues its preview for the consente
   body:body===undefined?undefined:JSON.stringify(body),
  }));
  expect((await call(base,owner,input)).status).toBe(409);
- await self.consent(owner,true);
+ connected=identity;await self.consent(owner,true);connected=null;
  const rejected=await call(base,owner,{...input,creative:{text:"Imagem alheia",presentation:"IMAGE",media:[{kind:"IMAGE",ref:"a".repeat(64)}]}});
  expect(rejected.status).toBe(403);
  const profile=await m.linkedAdvertiser(owner);
@@ -1388,7 +1395,7 @@ test("Meta signature, explicit tester opt-in and deduplication with fake transpo
   expect(sent).toBe(1);
 });
 test("Abacate dev-only guard, signed webhook and real response shape mocked", async () => {
-  const f = await setup();
+  const f = await setup("SIMULATED",30000);
   const { p } = await reserve(f);
   let requests = 0;
   const externalId = "pix_char_" + p.id;
@@ -1471,7 +1478,7 @@ test("lab candidate in-memory credentials and group administrator filter", async
   ).toBe(false);
 });
 test("sandbox refund confirmation balanced and idempotent", async () => {
-  const f = await setup();
+  const f = await setup("SIMULATED",30000);
   const { p, n } = await reserve(f);
   await m.payment(f.op, p.providerRef, p.amountCents, "refund:" + p.id);
   await m.pauseDestination(f.admin, f.d.id, true);

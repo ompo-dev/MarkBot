@@ -18,7 +18,17 @@ const json=async(request:Request)=>{const bytes=await readBoundedBody(request,65
 type BrowserActor=Actor&{active:boolean};
 export class CloudPairing{
  private security=new RequestSecurity(true);
- constructor(private db:Database,private connector:ConnectionService,private api:(request:Request)=>Promise<Response>,private admission:(scope:string,rate:number,burst:number)=>Promise<void>){}
+ constructor(private db:Database,private connector:ConnectionService,private api:(request:Request)=>Promise<Response>,private admission:(scope:string,rate:number,burst:number)=>Promise<void>){
+  connector.onPaired=async(a,identity)=>{
+   // Persist the consent from the pairing form after the verified handshake,
+   // independently of whether the browser stays open to poll the status.
+   await this.db.tx(async q=>{
+    await q.query("UPDATE users SET active=true,verified_at=now(),session_expires_at=now()+interval '7 days' WHERE id=$1 AND active=false AND verified_at IS NULL AND name='Administrador WhatsApp' AND role='ADMIN' AND session_expires_at>now()",[a.id]);
+    if(!await one(q,"SELECT id FROM users WHERE id=$1 AND active=true AND role='ADMIN'",[a.id]))return;
+    await q.query("INSERT INTO self_chat_consent(admin_id,identity_hash,enabled) VALUES($1,$2,true) ON CONFLICT(admin_id,identity_hash) DO NOTHING",[a.id,identity]);
+   });
+  };
+ }
  async handle(request:Request):Promise<Response>{
   const target=new URL(request.url),path=target.pathname,method=request.method,route=method+" "+path;
   this.security.admit(request,"cloud-pairing");
@@ -45,7 +55,7 @@ export class CloudPairing{
   // Only the socket's successful identity handshake can activate this account.
   if(!actor.active&&this.connector.status(actor).status==="CONNECTED"){
    const verified=await one(this.db,"UPDATE users SET active=true,verified_at=now(),session_expires_at=now()+interval '7 days' WHERE id=$1 AND active=false AND session_expires_at>now() RETURNING id",[actor.id]);
-   if(!verified)return cloudUnavailable("UNAUTHORIZED",401);
+   if(!verified&&!await one(this.db,"SELECT id FROM users WHERE id=$1 AND active=true AND role='ADMIN' AND session_expires_at>now()",[actor.id]))return cloudUnavailable("UNAUTHORIZED",401);
    actor={...actor,active:true};
   }
   if(!actor.active){

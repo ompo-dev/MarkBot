@@ -99,7 +99,7 @@ export async function openDb(
   }
   const schema = (
     await Promise.all(
-      ["001_init.sql", "002_media.sql", "003_integrations.sql", "004_self_chat.sql", "005_connector.sql", "006_ai.sql", "007_jobs.sql", "008_commands.sql", "009_schedule.sql", "010_marketplace_economics.sql", "012_recurrence_demand.sql", "013_read_models.sql", "014_security.sql"].map((p) =>
+      ["001_init.sql", "002_media.sql", "003_integrations.sql", "004_self_chat.sql", "005_connector.sql", "006_ai.sql", "007_jobs.sql", "008_commands.sql", "009_schedule.sql", "010_marketplace_economics.sql", "012_recurrence_demand.sql", "013_read_models.sql", "014_security.sql", "015_identity_consent.sql"].map((p) =>
         readFile(new URL(p, import.meta.url), "utf8"),
       ),
     )

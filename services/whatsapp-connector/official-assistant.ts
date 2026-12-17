@@ -23,6 +23,9 @@ export class RedisOfficialConversations implements OfficialConversationStore{
  private digest(value:string){return createHmac("sha256",this.key).update(value).digest("hex");}
  private stateKey(peer:string){return "markbot:official:v1:chat:"+this.digest(peer);}
  async claim(peer:string,event:string){return await this.redis.set("markbot:official:v1:event:"+this.digest(peer+"\0"+event),"1","EX",3600,"NX")==="OK";}
+ async awaitingConsent(scope:string){return await this.redis.exists("markbot:official:v1:consent:"+this.digest(scope))===1;}
+ async requestConsent(scope:string){await this.redis.set("markbot:official:v1:consent:"+this.digest(scope),"1","EX",900);}
+ async clearConsent(scope:string){await this.redis.del("markbot:official:v1:consent:"+this.digest(scope));}
  async load(peer:string){const k=this.stateKey(peer),v=await this.redis.get(k);return v?openCloud<Conversation>(this.key,k,v):null;}
  async save(peer:string,state:Conversation){const k=this.stateKey(peer);await this.redis.set(k,sealCloud(this.key,k,state),"EX",86400);}
 }

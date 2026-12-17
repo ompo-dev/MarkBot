@@ -76,12 +76,13 @@ export class AiCheckout{
  }
  async flush(){
   for(const a of this.c.connectedAdmins()){
-   const consent=await one(this.m.db,"SELECT identity_hash FROM self_chat_consent WHERE admin_id=$1 AND enabled=true",[a.id]);
-   const i=consent?.identity_hash;if(!i||!await this.allowed(a,i))continue;
+   const consents=await all(this.m.db,"SELECT identity_hash FROM self_chat_consent WHERE admin_id=$1 AND enabled=true",[a.id]);
+   for(const consent of consents){const i=consent.identity_hash;if(!await this.allowed(a,i))continue;
    const waiting=await all(this.m.db,"SELECT x.campaign_id,c.advertiser_id FROM ai_checkout_intents x JOIN campaigns c ON c.id=x.campaign_id WHERE x.admin_id=$1 AND x.identity_hash=$2 AND x.state='WAITING' AND NOT x.upfront AND c.status='NO_INVENTORY' AND c.scheduled_at>$3 ORDER BY x.created_at LIMIT 5",[a.id,i,new Date(this.m.now()+12*3600000).toISOString()]);
    for(const r of waiting)try{if(!await this.allowed(a,i))break;const m=await this.m.match({id:r.advertiser_id,role:"ADVERTISER",name:"Anunciante"},r.campaign_id);if(m.offers)await this.c.sendSelf(a,i,"MarkBot · Encontramos "+m.offers+" espaço(s). Aguardando aprovação.");}catch{}
    const rows=await all(this.m.db,"SELECT x.campaign_id FROM ai_checkout_intents x JOIN campaigns c ON c.id=x.campaign_id WHERE x.admin_id=$1 AND x.identity_hash=$2 AND x.state='WAITING' AND ((x.upfront AND c.status IN ('CREATIVE_APPROVED','NO_INVENTORY','WAIT_PAYMENT')) OR (NOT x.upfront AND c.status IN ('WAIT_ADMIN','QUOTE_READY'))) ORDER BY x.created_at LIMIT 5",[a.id,i]);
    for(const row of rows)try{await this.deliver(a,i,row.campaign_id)}catch{}
+   }
   }
  }
 }

@@ -831,7 +831,7 @@ if (import.meta.main) {
   );
   if(process.env.MARKBOT_CONNECTOR_LAB==="true"){
     console.log("MarkBot: fluxo determinístico");
-    const owners=await all(db,"SELECT u.id,u.name,u.role FROM users u JOIN self_chat_consent c ON c.admin_id=u.id WHERE c.enabled=true AND u.active=true AND u.role='ADMIN' LIMIT 32");
+    const owners=await all(db,"SELECT DISTINCT u.id,u.name,u.role FROM users u JOIN self_chat_consent c ON c.admin_id=u.id WHERE c.enabled=true AND u.active=true AND u.role='ADMIN' LIMIT 32");
     for(const owner of owners){try{if(await connector.hasSaved(owner as Actor))await connector.start(owner as Actor,{consent:true,resume:true})}catch{console.warn("Saved connector could not be resumed")}}
   }
   if(jobs)await jobs.start("whatsapp",()=>selfChat.flush());

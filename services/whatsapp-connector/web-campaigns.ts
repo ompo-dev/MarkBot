@@ -29,7 +29,8 @@ export class WebCampaigns {
   constructor(private market:Market,private connector:ConnectionService){}
 
   private async consent(a:Actor){
-    return one(this.market.db,"SELECT identity_hash FROM self_chat_consent WHERE admin_id=$1 AND enabled",[a.id]);
+    const rows=await all(this.market.db,"SELECT identity_hash FROM self_chat_consent WHERE admin_id=$1 AND enabled ORDER BY updated_at DESC,identity_hash",[a.id]);
+    return rows.find(r=>typeof this.connector.hasConnectedIdentity==="function"?this.connector.hasConnectedIdentity(a,r.identity_hash):this.connector.selfIdentity(a)===r.identity_hash)??rows[0];
   }
 
   async price(a:Actor,input:unknown){
@@ -95,7 +96,7 @@ export class WebCampaigns {
     if(row.state==="SENT")whatsapp="SENT";
     else if(row.state==="UNCERTAIN"||row.state==="CLAIMED"&&time(row.created_at)<this.market.now()-120000)whatsapp="UNCERTAIN";
     else if(time(row.scheduled_at)<=this.market.now()||row.status==="CANCELLED")whatsapp="EXPIRED";
-    else if((await this.consent(a))?.identity_hash!==row.identity)whatsapp="CONSENT_REQUIRED";
+    else if(!await one(this.market.db,"SELECT 1 FROM self_chat_consent WHERE admin_id=$1 AND identity_hash=$2 AND enabled",[a.id,row.identity]))whatsapp="CONSENT_REQUIRED";
     const payment=await one(this.market.db,"SELECT status,local_demo,expires_at FROM payments WHERE campaign_id=$1",[cid]);
     return {whatsapp,status:row.status,revisionId:row.revision_id,hash:row.content_hash,payment:payment?{status:payment.status==="PENDING"&&time(payment.expires_at)<=this.market.now()?"EXPIRED":payment.status,simulation:!!payment.local_demo}:null};
   }
@@ -124,7 +125,7 @@ export class WebCampaigns {
       WHERE x.campaign_id=$1 AND x.admin_id=$2 AND (EXISTS(SELECT 1 FROM outbox o JOIN creatives v ON v.id=o.id WHERE v.campaign_id=c.id AND o.user_id=$2 AND o.kind=$3)
         OR EXISTS(SELECT 1 FROM payments p WHERE p.campaign_id=c.id AND p.upfront AND p.local_demo))`,[cid,a.id,previewKind]);
     requireThat(row&&row.mode==="SIMULATED"&&row.upfront,"NOT_FOUND",404);
-    requireThat((await this.consent(a))?.identity_hash===row.identity_hash,"SELF_CHAT_DISABLED");
+    requireThat(await one(this.market.db,"SELECT 1 FROM self_chat_consent WHERE admin_id=$1 AND identity_hash=$2 AND enabled",[a.id,row.identity_hash]),"SELF_CHAT_DISABLED");
     return row;
   }
   async checkout(a:Actor,cid:string){

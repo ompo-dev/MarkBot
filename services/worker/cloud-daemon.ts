@@ -18,6 +18,7 @@ import {cloudKey} from "../cloud-crypto";
 import {dashboardRevision,invalidateOnCommit,newDashboardRevision} from "../dashboard-cache";
 import {rpcRedis,rpcQueue,rpcAvatarQueue,rpcReady,rpcLock,serveRpcMessage} from "../cloud-rpc";
 import {OfficialAssistant,RedisOfficialConversations} from "../whatsapp-connector/official-assistant";
+import {routeLinkedOfficial} from "../whatsapp-connector/linked-official";
 
 const env=process.env,url=env.REDIS_URL;
 if(env.MARKBOT_MODE!=="cloud-sandbox"||env.MARKBOT_DB_MANAGED_SCHEMA!=="true"||!env.DATABASE_URL||!env.MARKBOT_DB_CA_PEM||!url||env.MARKBOT_LOCAL_QR==="true")throw Error("CLOUD_DAEMON_CONFIGURATION_REQUIRED");
@@ -45,18 +46,14 @@ const lease=new WorkerLease(url),selfChat=new SelfChat(market,connector),reads=n
 connector.onSelfMedia=undefined;connector.onSelfMediaBatch=undefined;
 const distributed=new DistributedAdmission(url);
 await distributed.connect();
+const officialStore=new RedisOfficialConversations(redis,cloudKey(env.MARKBOT_CLOUD_KEY,"official-conversations"));
 const officialAssistant=new OfficialAssistant(
- new RedisOfficialConversations(redis,cloudKey(env.MARKBOT_CLOUD_KEY,"official-conversations")),
+ officialStore,
  async peer=>{await distributed.take("official:peer:"+peer,0.15,4);await distributed.take("official:global",0.25,5);},
  async owner=>!!(await all(db,"SELECT id FROM users WHERE id=$1 AND active=true AND role='ADMIN'",[owner])).length
 );
 connector.onOfficialMessage=async input=>{
- const {customer}=input;
- if(customer){
-  try{await distributed.take("official:linked:"+customer.actor.id+":"+customer.identity,0.5,6);}catch{await input.reply("Estou recebendo muitas mensagens. Pode tentar de novo em instantes?");return;}
-  if(await selfChat.receiveOfficial(customer.actor,customer.identity,input.eventId,input.text,input.quoted))return;
-  await input.reply("Para continuar com sua conta, abra https://markbot-one.vercel.app e confirme a vinculação e a autorização do atendimento.");return;
- }
+ if(await routeLinkedOfficial(input,selfChat,officialStore,scope=>distributed.take("official:linked:"+scope,0.5,6)))return;
  await officialAssistant.receive(input);
 };
 const app=buildApp(market,connector,lease,selfChat,reads,jobs,new RequestSecurity(true),distributed);
@@ -71,9 +68,12 @@ const handleRpc=async(request:Request)=>{
 const owners=await all(db,"SELECT DISTINCT u.id,u.name,u.role FROM users u JOIN cloud_connector_sessions s ON s.owner_id=u.id WHERE u.role='ADMIN' AND (u.active=true OR u.session_expires_at>now()) LIMIT 32");
 for(const row of owners){const actor=row as Actor;for(const cid of await storage.resumable(actor.id)){try{await connector.start(actor,{consent:true,resume:true,connectionId:cid});}catch{console.warn("Saved connector could not be resumed");}}}
 let lastCleanup=0;
+let lastOfficialReady:boolean|undefined;
 await jobs.start("market",async()=>{
  await market.tick();
  if(Date.now()-lastCleanup>=60000){
+  const officialReady=await connector.officialReady();
+  if(lastOfficialReady!==officialReady){console[officialReady?"log":"warn"](officialReady?"Official MarkBot WhatsApp connected":"Official MarkBot WhatsApp unavailable; check server session");lastOfficialReady=officialReady;}
   await db.query("DELETE FROM ai_self_sessions WHERE expires_at<=now()");
   await db.query("DELETE FROM ai_self_menus WHERE expires_at<=now()");
   await db.query("DELETE FROM ai_self_events WHERE created_at<now()-interval '7 days'");

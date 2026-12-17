@@ -69,6 +69,8 @@ test("cloud pairing grants no private access before QR approval and restores an 
   const until=Date.now()+3000;while(connector.status(actor).status!=="CONNECTED"&&Date.now()<until)await Bun.sleep(20);
   expect(connector.status(actor).status).toBe("CONNECTED");
   expect(connector.status(actor).qrRevision).toBeNull();
+  expect((await one(db,"SELECT enabled FROM self_chat_consent WHERE admin_id=$1 AND identity_hash=$2",[actor.id,connector.selfIdentity(actor)])).enabled).toBe(true);
+  expect((await one(db,"SELECT active FROM users WHERE id=$1",[actor.id])).active).toBe(true);
   expect((await gateway.handle(request(root,"GET",browser))).status).toBe(200);
   expect((await gateway.handle(request("/v1/me","GET",browser))).status).toBe(200);
   expect((await market.actor(token)).id).toBe(actor.id);
@@ -97,6 +99,7 @@ test("cloud pairing grants no private access before QR approval and restores an 
   const wrong=new SessionStore("unused",new PostgresSessionStorage(db,randomBytes(32)));
   await expect(wrong.load(actor.id,linked.id)).rejects.toThrow();
   await connector.pause(actor,linked.id);
+  await db.query("UPDATE self_chat_consent SET enabled=false WHERE admin_id=$1",[actor.id]);
   expect((await gateway.handle(request(root+"/self/contact?connectionId="+linked.id,"GET",browser))).status).toBe(409);
   expect(await storage.resumable(actor.id)).toEqual([]);
   expect(await storage.list(actor.id)).toEqual([linked.id]);
@@ -105,6 +108,7 @@ test("cloud pairing grants no private access before QR approval and restores an 
   events.emit("connection.update",{connection:"open"});
   const again=Date.now()+3000;while(connector.status(actor).status!=="CONNECTED"&&Date.now()<again)await Bun.sleep(20);
   expect(connector.status(actor).status).toBe("CONNECTED");
+  expect((await one(db,"SELECT enabled FROM self_chat_consent WHERE admin_id=$1",[actor.id])).enabled).toBe(false);
   expect(await storage.resumable(actor.id)).toEqual([linked.id]);
   expect((await gateway.handle(request("/v1/me","GET",browser))).status).toBe(200);
  }finally{await connector.close();await db.close();}

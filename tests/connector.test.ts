@@ -24,6 +24,11 @@ test("official socket replies to verified linked customers without using their p
  let personalCalls=0;c.onSelfAI=async()=>{personalCalls++;};
  try{
   for(const [index,a] of [owner,customer,other].entries()){await c.start(a,{consent:true});sockets[index].ev.emit("connection.update",{connection:"open"});await until(()=>c.status(a).status==="CONNECTED");}
+  expect(await c.officialReady()).toBe(true);
+  await expect(c.pause(owner)).rejects.toThrow("OFFICIAL_SESSION_PROTECTED");
+  await expect(c.disconnect(owner,"all")).rejects.toThrow("OFFICIAL_SESSION_PROTECTED");
+  await expect(c.disconnect(owner)).rejects.toThrow("OFFICIAL_SESSION_PROTECTED");
+  expect(await c.officialReady()).toBe(true);
   const emit=(index:number,peer:string,fromMe=false)=>sockets[index].ev.emit("messages.upsert",{type:"notify",messages:[{key:{id:randomUUID(),remoteJid:peer,fromMe},messageTimestamp:Math.floor(Date.now()/1000),message:{conversation:"Quero anunciar"}}]});
   emit(0,phones[1]+"@s.whatsapp.net");await until(()=>sent.length===1);
   expect(incoming[0].customer.actor.id).toBe(customer.id);expect(sent[0].index).toBe(0);expect(sent[0].jid).toBe(phones[1]+"@s.whatsapp.net");
