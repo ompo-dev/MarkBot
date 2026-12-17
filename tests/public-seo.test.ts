@@ -1,7 +1,10 @@
 import {expect,test} from "bun:test";
-import {guides,homeLinks,site,statusNote} from "../apps/web/seo/content";
-import {guideHtml,guideMarkdown,homeSchema,homeNavigation,llms,llmsFull,robots,sitemap} from "../apps/web/seo/render";
+import {guides,homeLinks,legalLinks,site,statusNote} from "../apps/web/seo/content";
+import {guideHtml,guideMarkdown,homeSchema,homeNavigation,legalNavigation,llms,llmsFull,robots,sitemap} from "../apps/web/seo/render";
+import {legalResponse} from "../apps/web/seo/legal";
 import {GET,generateStaticParams} from "../app/[guide]/route";
+import {GET as getTerms} from "../app/termos-de-servico/route";
+import {GET as getPrivacy} from "../app/politica-de-privacidade/route";
 
 test("public SEO pages and Markdown mirrors share the same content and links",async()=>{
  expect(guides).toHaveLength(4);expect(generateStaticParams()).toHaveLength(8);
@@ -35,4 +38,30 @@ test("search crawler groups preserve private path exclusions and sitemap discove
  expect(robots()).toContain("Sitemap: "+site+"/sitemap.xml");
  expect(llms().startsWith("# MarkBot\n\n> ")).toBe(true);
  expect(llms()).toContain("Não há garantia de renda");
+});
+test("legal pages are public, discoverable, and have working document navigation",async()=>{
+ for(const [i,response] of [getTerms(),getPrivacy()].entries()){
+  const page=legalLinks[i],html=await response.text();
+  expect(response.status).toBe(200);
+  expect(response.headers.get("Content-Type")).toContain("text/html");
+  expect(response.headers.has("Set-Cookie")).toBe(false);
+  expect(html).toContain('<link rel="canonical" href="'+site+page.href+'">');
+  expect(html).toContain("<h1>"+page.label+"</h1>");
+  expect(html).toContain('href="'+legalLinks[1-i].href+'"');
+  expect(html).toContain('id="contato"');
+  for(const [,anchor] of html.matchAll(/href="#([^"]+)"/g))expect(html).toContain('id="'+anchor+'"');
+  expect(legalNavigation()).toContain('href="'+page.href+'"');
+  expect(sitemap()).toContain("<loc>"+site+page.href+"</loc>");
+ }
+ const html=await legalResponse("privacy",{
+  MARKBOT_LEGAL_NAME:"Equipe <Exemplo>",
+  MARKBOT_LEGAL_CNPJ:"12.345.678/0001-91",
+  MARKBOT_PRIVACY_EMAIL:"privacidade@example.com",
+  MARKBOT_CONTACT_PHONE:"5551999999999",
+ }).text();
+ expect(html).toContain("Equipe &lt;Exemplo&gt;");
+ expect(html).toContain("CNPJ 12.345.678/0001-91");
+ expect(html).toContain('href="mailto:privacidade@example.com"');
+ expect(html).toContain('href="https://wa.me/5551999999999?text=');
+ expect(html).not.toContain("<Exemplo>");
 });

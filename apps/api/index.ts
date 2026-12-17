@@ -1,4 +1,5 @@
 import { Elysia } from "elysia";
+import {legalResponse} from "../web/seo/legal";
 import { z } from "zod";
 import { openDb, one, all } from "../../packages/db";
 import { Market, type Actor } from "../../packages/campaigns/market";
@@ -172,6 +173,9 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
           },
         }),
     )
+    .get("/termos-de-servico",()=>legalResponse("terms"))
+    .get("/politica-de-privacidade",()=>legalResponse("privacy"))
+    .get("/markbot-guides.css",async()=>new Response(await readFile(resolve("apps/web/seo/markbot-guides.css")),{headers:{"Content-Type":"text/css; charset=utf-8"}}))
     .get(
       "/app.js",
       async () =>

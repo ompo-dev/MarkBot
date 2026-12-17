@@ -35,5 +35,9 @@ export const guides:Guide[]=[
 ];
 export const publicLinks=guides.map(g=>({href:"/"+g.slug,label:g.title}));
 export const homeLinks=[{href:"/anunciar-no-whatsapp",label:"Anunciar no WhatsApp"},{href:"/monetizar-grupos-whatsapp",label:"Monetizar grupos"},{href:"/como-funciona",label:"Como funciona"},{href:"/perguntas-frequentes",label:"Perguntas frequentes"}];
+export const legalLinks=[
+ {href:"/termos-de-servico",label:"Termos de Serviço"},
+ {href:"/politica-de-privacidade",label:"Política de Privacidade"},
+];
 export const homeIntro="Conecte anunciantes e administradores de grupos e comunidades do WhatsApp. Conheça o marketplace de publicidade autorizada em fase de validação.";
 export const lastReviewed="2026-12-16";
