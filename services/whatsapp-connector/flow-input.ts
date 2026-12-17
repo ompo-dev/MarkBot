@@ -8,6 +8,7 @@ export function dateInput(raw:string,now:number,allowPast=false):{date:string;en
  const base=Date.parse(today+"T00:00:00Z"),relative=(n:number)=>new Date(base+n*86400000).toISOString().slice(0,10);
  if(s==="hoje")return {date:today};if(s==="amanha")return {date:relative(1)};
  const rel=/^daqui a (\d{1,2}) dias?$/.exec(s);if(rel)return {date:relative(Number(rel[1]))};
+ const day=/^dia (\d{1,2})$/.exec(s);if(day){const date=today.slice(0,8)+day[1].padStart(2,"0"),t=Date.parse(date+"T00:00:00Z");return Number.isFinite(t)&&new Date(t).toISOString().slice(0,10)===date&&(allowPast||date>=today)?{date}:null;}
  const parts=s.split(/\s+(?:a|ate)\s+/);if(parts.length>2)return null;
  function parse(v:string){if(v==="hoje")return today;if(v==="amanha")return relative(1);const br=/^(\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?$/.exec(v);const d=br?(br[3]??today.slice(0,4))+"-"+br[2].padStart(2,"0")+"-"+br[1].padStart(2,"0"):/^\d{4}-\d{2}-\d{2}$/.test(v)?v:"";const t=Date.parse(d+"T00:00:00Z");return Number.isFinite(t)&&new Date(t).toISOString().slice(0,10)===d?d:null}
  const date=parse(parts[0]),end=parts[1]?parse(parts[1]):date;if(!date||!end||!allowPast&&end<today||end<date||Date.parse(end)-Date.parse(date)>30*86400000)return null;

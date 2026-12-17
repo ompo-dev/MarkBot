@@ -16,7 +16,7 @@ const reactionChoices:Record<string,number>={...Object.fromEntries(digits.flatMa
 export const invocation=(text:string)=>/^(?:[@!/]?mark[\s.\-_]*bot|(?:oi|olá|ola|ei)[\s,]+mark[\s.\-_]*bot)(?:\b|$)[\s,:;!?-]*(.*)$/is.exec(text.trim())?.[1];
 import {norm,categoryOptions,categoryInput,dateInput,timeInput,geoInput,httpsInput,daysInput,pixInput} from "./flow-input";
 import {SessionStore} from "./session-store";
-import {aiAvailable,llmFirst,guideTurn,defaultFlowProvider,creativeRequest,normalizeInput,suggestText,campaignRequest,startCampaignRequest,campaignTurn,rememberAgentInput,operationTurn,type FlowProvider} from "./flow-ai";
+import {aiAvailable,llmFirst,guideTurn,defaultFlowProvider,creativeRequest,normalizeInput,suggestText,campaignRequest,startCampaignRequest,campaignTurn,rememberAgentInput,operationTurn,copyOnlyRequest,type FlowProvider} from "./flow-ai";
 import {nextEnrollment,mergeEnrollment,operationRole,nextCreativeField,nextCampaignField,withoutCtaUrl,type OperationFields} from "./flow-contract";
 import {recoverStep,validPending,pendingTypes,cardSteps,campaignSteps,campaignStatusLabel,draftContext} from "./flow-state";
 const Draft=z.object({title:z.string().min(1).max(120),text:z.string().min(1).max(1800),category:Category.nullable(),geo:Geo.default({}),localTime:z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).nullable(),date:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable(),window:ScheduleWindow.nullable().optional(),budgetCents:z.number().int().positive().max(100000000).nullable(),desiredAudience:z.number().int().positive().max(1000000).nullable().default(null),link:z.url({protocol:/^https$/}).nullable().optional(),targetGroup:z.string().trim().min(1).max(120).nullable().optional()});
@@ -246,7 +246,7 @@ export class SelfAssistant{
    case "RESUME":return show(prefix+"Você tem um anúncio em andamento.",[opt("Retomar anúncio","MB_ADV_RESUME"),opt("Novo anúncio","MB_NEW_DRAFT")]);
    case "FORMATS":return show(prefix+(conversational&&aiMode?"Me conte o que você quer divulgar. Já tem um anúncio pronto ou quer que eu monte uma proposta? Se tiver um orçamento em mente, posso adaptar a campanha a ele.":"Qual formato prefere?"),[...formats.map(f=>opt(f.label,"MB_FMT_"+f.id)),opt("Ver exemplos","MB_EXAMPLES")]);
    case "AGENT":{const out=await this.reply(a,i,notice||ctx.agentQuestion||"Me conte mais sobre o anúncio que deseja criar.");return save(out);}
-   case "TEXT":return show(prefix+(conversational&&aiMode?"O que você quer comunicar no anúncio? Pode me contar sobre seu produto ou serviço que eu te ajudo com o texto.":"Envie o texto do anúncio."+(aiMode?" Ou peça: IA: crie um texto sobre meu produto.":"")));
+   case "TEXT":return show(prefix+(conversational&&aiMode?"O que você gostaria de divulgar? Pode me contar sobre seu produto ou serviço que eu te ajudo com o texto.":"Envie o texto do anúncio."+(aiMode?" Ou peça: IA: crie um texto sobre meu produto.":"")));
    case "CARD_COUNT":return show(prefix+"Quantos cartões deseja no carrossel?",[2,3,4,5].map(n=>opt(n+" cartões","MB_COUNT_"+n)));
    case "CARD_TEXT":return show(prefix+"Cartão "+((d?.cardCursor??0)+1)+"/"+d?.carouselCount+" · Envie o texto (até 160 caracteres)."+(d?.cardTexts?.[d.cardCursor??0]?"\nAtual: "+d.cardTexts[d.cardCursor??0]:""));
    case "CARD_MEDIA":{const n=d?.cardCursor??0,kind=d?.media?.[0]?.kind;return show(prefix+"Cartão "+(n+1)+"/"+d?.carouselCount+" · Envie "+(kind==="IMAGE"?"uma imagem":kind==="VIDEO"?"um vídeo":"uma imagem ou vídeo")+".",d?.media?.[n]?[opt("Manter mídia","MB_KEEP_MEDIA")]:[]);}
@@ -258,7 +258,7 @@ export class SelfAssistant{
    case "CARD_EDIT_TEXT":return show(prefix+"Cartão "+((d?.cardCursor??0)+1)+" · Envie o novo texto (até 160 caracteres).");
    case "MEDIA":{const n=d?.media?.length??0,wanted=d?.carouselCount??2;return show(prefix+(d?.adFormat==="CAROUSEL"?(n>=wanted?"Envie mais mídias (até 5).":n?"Envie mais "+(wanted-n)+" mídia(s) do mesmo tipo ("+n+"/"+wanted+").":wanted>2?"Envie "+wanted+" imagens ou vídeos do mesmo tipo.":"Envie de 2 a 5 imagens ou vídeos do mesmo tipo."):"Envie "+(d?.adFormat==="IMAGE"||ctx.expectedMedia==="IMAGE"?"uma imagem.":"um vídeo.")));}
    case "REPLACE":return show(prefix+"Envie a nova mídia.");
-   case "LINK":if(d?.buttonPlan?.length){const missing=d.buttonPlan.filter(b=>b.type==="URL"&&!b.url||b.type==="COPY"&&!b.code);return show(prefix+"Para terminar os botões, falta "+missing.map(b=>b.type==="URL"?"o endereço de "+b.label:"o código de "+b.label).join(" e ")+". Pode mandar os dois juntos.");}return show(prefix+(conversational?"O botão deve abrir um site ou copiar algum código? Me diga o endereço ou o conteúdo que deseja copiar.":"Envie um link HTTPS ou escreva copiar: seguido do conteúdo exato do botão."));
+   case "LINK":if(d?.buttonPlan?.length){const missing=d.buttonPlan.filter(b=>b.type==="URL"&&!b.url||b.type==="COPY"&&!b.code);return show(prefix+"Para terminar, falta "+missing.map(b=>b.type==="URL"?"o endereço de "+b.label:"o código de "+b.label).join(" e ")+".");}return show(prefix+(conversational?"O botão deve abrir um site ou copiar algum código? Me diga o endereço ou o conteúdo que deseja copiar.":"Envie um link HTTPS ou escreva copiar: seguido do conteúdo exato do botão."));
    case "ACTIONS":return show(prefix+"Envie os rótulos separados por | (até "+(d?.adFormat==="BUTTONS"?3:10)+"). Ex.: Cardápio | Contato");
    case "REVIEW":{try{await showPreview()}catch{if(d)delete d.previewKey;return show(prefix+"Não consegui enviar a prévia. Tente novamente.",[opt("Revisar","MB_REVIEW")]);}return show(prefix+(ctx.editSource?"Salvar alterações neste anúncio?":ctx.agent&&d?.adFormat==="CTA"&&ctx.purchaseDraftLink&&d?.link===ctx.purchaseDraftLink?"O botão "+(d?.ctaLabel??"Abrir link")+" desta prévia abre o Instagram da loja. Está bom assim ou prefere outro link?" :conversational?"O que achou da prévia? Quer mudar algo ou podemos seguir?":"O anúncio está OK?"),[opt("OK","MB_CREATIVE_OK"),opt("Editar","MB_EDIT")]);}
    case "EDIT":return show(prefix+"O que quer editar?",[...(d?.adFormat==="CAROUSEL"?[]:[opt("Texto","MB_EDIT_TEXT")]),...(ctx.editSource?[]:[opt("Formato","MB_EDIT_FORMAT")]),...(["IMAGE","VIDEO","CAROUSEL","CTA"].includes(d?.adFormat??"")?[opt("Mídias","MB_EDIT_MEDIA")]:[]),...(["CTA","CAROUSEL"].includes(d?.adFormat??"")?[opt(d?.adFormat==="CAROUSEL"?"Links dos cartões":d?.ctaCopyCode?"Código para copiar":"Link ou código","MB_EDIT_LINK"),opt(d?.adFormat==="CAROUSEL"?"Botão dos cartões":"Rótulo do botão","MB_EDIT_CTA")]:[]),...(["BUTTONS","LIST"].includes(d?.adFormat??"")?[opt("Botões / itens","MB_EDIT_ACTIONS")]:[]),...(d?.adFormat==="CAROUSEL"?[opt("Texto dos cartões","MB_EDIT_CARDS")]:[])]);
@@ -352,6 +352,28 @@ export class SelfAssistant{
    aiMode=true;delete ctx.llmNotice;if(ctx.initialRequest&&/^(?:sim|aceito|pode continuar|vamos la|ok)$/.test(q)){request=ctx.initialRequest;q=norm(request);}delete ctx.initialRequest;
   }
   if(this.c.officialConversationChannel&&step==="ROOT"&&!s?.pending&&/^(?:oi|ola|bom dia|boa tarde|boa noite|e ai|tudo bem)[.!?]*$/.test(q))return show("Oi! Sou o MarkBot, seu assistente de anúncios. Como posso te ajudar hoje?",[],false);
+  // The draft is authoritative. Typed answers and explicit constraints must
+  // not be reclassified as questions or overwritten by stale model history.
+  if(conversational&&d&&role==="ADVERTISER"&&!s?.pending&&!fromReaction&&!mapped&&!incomingMedia.length){
+   const currentQuestion=norm(ctx.agentQuestion??"");
+   const expectsBudget=step==="BUDGET"||step==="PRICE"||step==="AGENT"&&/\b(?:orcamento|investimento|valor)\b/.test(currentQuestion);
+   const budget=expectsBudget?parseReais(request):/^r\$\s*\d/i.test(request)?parseReais(request):null;
+   const reach=/^(\d{1,7})\s*(?:pessoas|participantes)$/.exec(q)??(step==="REACH"?/^(\d{1,7})$/.exec(q):null);
+   const category=categoryInput(request),date=step==="DATE"||step==="AGENT"&&/^dia \d{1,2}$/.test(q)?dateInput(request,this.m.now()):null;
+   const clock=step==="TIME"?timeInput(request):null;
+   const onlyCopy=copyOnlyRequest(request);
+   if(budget||reach&&Number(reach[1])>0&&Number(reach[1])<=1000000||category||date||clock||onlyCopy){
+    if(budget){d.budgetCents=budget;d.pricingMode="BUDGET";delete d.resolvedSlot;}
+    if(reach&&Number(reach[1])>0&&Number(reach[1])<=1000000){d.desiredAudience=Number(reach[1]);d.pricingMode=d.budgetCents?"BUDGET":"AUTO";delete d.resolvedSlot;}
+    if(category)d.category=category;
+    if(date){d.date=date.date;d.window={...d.window,endDate:date.endDate};delete d.resolvedSlot;}
+    if(clock){d.localTime=clock.localTime;d.window={endDate:d.window?.endDate,...clock.window};delete d.resolvedSlot;}
+    if(onlyCopy){const previous=d.buttonPlan?.find(b=>b.type==="COPY"),literal=/(?:cupom|código)\s*(?:é|:|=)\s*([A-Z0-9_-]{2,80})(?=[.!,;\s]|$)/i.exec(request)?.[1],code=literal??previous?.code??d.ctaCopyCode;if(d.adFormat!=="CTA")changeFormat("CTA");d.buttonPlan=[{type:"COPY",label:previous?.label??"Copiar cupom",code:code??null,url:null}];delete d.link;delete d.ctaCopyCode;delete d.actions;delete d.previewKey;delete d.approvedCreativeKey;delete ctx.needsPurchaseCTA;delete ctx.formatLocked;}
+    ctx.agentHistory=[...(ctx.agentHistory??[]),request].slice(-12);delete ctx.agentQuestion;
+    const next=nextCreative();step=next!=="REVIEW"||d.approvedCreativeKey!==creativeKey()?next:afterCreative();
+    return render();
+   }
+  }
   let guidance:Awaited<ReturnType<typeof guideTurn>>=null;
   if(conversational&&d&&!fromReaction&&!mapped&&!incomingMedia.length&&/^(?:revisar|(?:me )?mostr[ae] (?:a )?previa(?: de novo| novamente)?|(?:reenvie|mande|envie) (?:a )?previa(?: de novo| novamente)?|(?:a previa )?nao apareceu|nao consegui ver(?: a previa)?)[.!?]*$/.test(q)&&nextCreative()==="REVIEW"){
    delete d.previewKey;await showPreview();if(s?.pending)return show("Reenviei a prévia. Seu pedido continua aguardando a mesma confirmação.",choices.filter(c=>!c.id.startsWith("MB_BACK_")),true,s.pending,s.pending_code);step="REVIEW";return render();
@@ -367,13 +389,13 @@ export class SelfAssistant{
   if(conversational&&aiMode&&d&&s?.pending?.type==="CAMPAIGN"&&step==="FINAL"){
    const correction=/^(?:por favor[, ]+)?(?:altere|mude|troque|ajuste|corrija|aumente|reduza)\s+(?:o\s+|a\s+)?(?:orçamento|orcamento|investimento|verba)\s+(?:para|pra)\s*(R\$\s*)?([\d.,]+)(?:\s+reais)?(?:[, ]+por favor)?[.!]?$/i.exec(request);
    const cents=correction?parseReais(correction[2]):null;
-   if(cents){d.budgetCents=cents;d.desiredAudience=null;d.pricingMode="BUDGET";delete d.resolvedSlot;return render("Atualizei o orçamento. Confira o novo valor antes de confirmar.");}
+   if(cents){d.budgetCents=cents;d.pricingMode="BUDGET";delete d.resolvedSlot;return render("Atualizei o orçamento. Confira o novo valor antes de confirmar.");}
   }
   const directCommand=/^(?:mb_|__|confirmar\b|markbot\b)|^(?:sair|encerrar|parar|menu|trocar perfil|voltar|cancelar|status|pix|simular pagamento|ativar ia|desativar ia|modo ia|modo deterministico|status ia|continuar manualmente|continuar sem ia|aprovar|recusar|pedir alteracoes|sou anunciante|anunciante(?: \(ia\))?|sou administrador|administrador(?: \(ia\))?|admin)$/i;
   if(conversational&&aiMode&&!mapped&&!fromReaction&&!isOk&&!(step==="REVIEW"&&creativeOk)&&!directCommand.test(q)&&!["PIX_KEY","CARD_LINK","CARD_LABEL","CARD_EDIT_LINK","CARD_EDIT_LABEL"].includes(step)&&request.length&&rememberAgentInput(request)&&!/^copiar:/i.test(request)){
    guidance=await guideTurn(this.provider,request,role,step,d??{},choices.map(c=>c.label),ctx.agentHistory??[],this.m.now(),(d?.media??[]).map(m=>m.kind));
    if(!await this.enabled(a,i)||!this.connected(a,i))return;
-   const answer=guidance?.reply&&!/MB_|confirmar [a-f0-9]{8}|https?:\/\/|R\$\s*\d|\b(?:configurei|aprovei|paguei|publiquei|criei a campanha|pagamento confirmado)\b/i.test(guidance.reply)?guidance.reply:"";
+   const answer=guidance?.reply&&!/MB_|confirmar [a-f0-9]{8}|https?:\/\/|R\$\s*\d|\b(?:geoAny|budgetCents|desiredAudience|buttonPlan|configurei|aprovei|paguei|publiquei|criei a campanha|pagamento confirmado)\b/i.test(guidance.reply)?guidance.reply:"";
    const explicitEdit=/\b(?:mude|troque|altere|corrija|ajuste|prefiro|alterar|editar|aumente|reduza|adicione|inclua|coloque|remova|retire|exclua)\b/.test(q)||guidance?.intent==="EDIT_AD"&&!!guidance.campaignPatch;
    const pendingQuestion=!!s?.pending&&!explicitEdit;
    const specificPreview=!!guidance?.campaignPatch&&(!!guidance.campaignPatch.buttonPlan?.length||!!guidance.campaignPatch.exampleText);
@@ -504,8 +526,8 @@ export class SelfAssistant{
      if(turn.targetGroup)d.targetGroup=null;
      if(turn.date){d.date=turn.date.date;d.window={...d.window,endDate:turn.date.endDate};delete d.resolvedSlot;}
      if(turn.time){d.localTime=turn.time.localTime;d.window={endDate:d.window?.endDate,...turn.time.window};delete d.resolvedSlot;}
-     if(turn.budgetCents){d.budgetCents=turn.budgetCents;d.desiredAudience=null;d.pricingMode="BUDGET";}
-     else if(turn.desiredAudience){d.desiredAudience=turn.desiredAudience;d.budgetCents=null;d.pricingMode="AUTO";}
+     if(turn.budgetCents&&(!d.budgetCents||budgetFromRequest(request,true))){d.budgetCents=turn.budgetCents;d.pricingMode="BUDGET";}
+     if(turn.desiredAudience&&!d.desiredAudience){d.desiredAudience=turn.desiredAudience;d.pricingMode=d.budgetCents?"BUDGET":"AUTO";}
     }
     if(before!==JSON.stringify([d.text,d.adFormat,d.media,d.link,d.ctaLabel,d.ctaCopyCode,d.buttonPlan,d.actions,d.cardTexts,d.cardLinks,d.cardLabels,d.carouselCount])){delete d.previewKey;delete d.approvedCreativeKey;}
     if(conversational&&turn?.exampleText&&!d.text){const plan=d.buttonPlan??[];const buttons=plan.map(b=>"[ "+b.label+" ] · "+(b.type==="REPLY"?"Resposta rápida":b.type==="URL"?"Link: "+(b.url??"a definir"):"Copiar: "+(b.code??"a definir")));const example=turn.exampleText.replace(/https?:\/\/[^\s]+/gi,"[link de exemplo]"),body=["*Prévia ilustrativa — não é uma campanha pronta*",example,...buttons].join("\n\n");if(typeof this.c.sendVisualPreview==="function"&&plan.length)await this.c.sendVisualPreview(a,i,example,plan,body,true);else await this.reply(a,i,body);step="AGENT";ctx.agentQuestion=turn.question&&!/MB_|confirmar [a-f0-9]{8}|https?:\/\//i.test(turn.question)?turn.question:"Gostou desse formato? Me conte o que deseja divulgar ou quanto pretende investir para eu adaptar a proposta.";return render();}
@@ -520,7 +542,7 @@ export class SelfAssistant{
      if(conversational&&guidance?.intent==="CREATE_AD"&&!d.text&&!d.media?.length&&!d.adFormat&&!d.budgetCents&&!d.date&&!d.localTime&&!d.category&&!d.desiredAudience&&!Object.keys(d.geo??{}).length&&startCampaignRequest(request)){step="FORMATS";return render();}
      if(conversational&&rememberAgentInput(request)){ctx.retryRequest=request;step="AGENT";return render("Ainda não consegui entender os detalhes. Pode me contar um pouco mais sobre o que deseja divulgar ou dizer tentar novamente?");}
      step="AGENT";return render((ctx.agentQuestion?"Ainda estou com seu rascunho. "+ctx.agentQuestion:mediaNotice+"Não consegui interpretar os detalhes agora. Pode tentar novamente?"));}}
-    else {const next=nextCreative();if(conversational&&turn?.budgetCents&&next!=="REVIEW"){mediaNotice+="Com "+brl(d.budgetCents!)+" de orçamento, vou adaptar a proposta. O alcance será estimado conforme as condições e os grupos disponíveis. ";}if(conversational&&turn?.question&&next!=="REVIEW"&&!/MB_|confirmar [a-f0-9]{8}|https?:\/\/|R\$\s*\d/i.test(turn.question)){step="AGENT";ctx.agentQuestion=turn.question;return render(mediaNotice+turn.question);}if(step==="AGENT"||next!=="REVIEW"||!d.approvedCreativeKey||d.approvedCreativeKey!==creativeKey()){step=next;return render(mediaNotice.trim());}const after=afterCreative();if(after!==step){step=after;return render(mediaNotice.trim());}}
+    else {const next=nextCreative();if(step==="AGENT"||next!=="REVIEW"||!d.approvedCreativeKey||d.approvedCreativeKey!==creativeKey()){step=next;return render(mediaNotice.trim());}const after=afterCreative();if(after!==step){step=after;return render(mediaNotice.trim());}}
    }
   }
   if(aiMode&&!mapped&&!fromReaction&&!isOk&&!(step==="REVIEW"&&ctx.agent&&creativeOk)&&!(step==="PRICE"&&/\d/.test(request))&&!/^(?:sair|encerrar|parar|menu|trocar perfil|voltar|volta|retornar|anterior|cancelar|status|pix|quero ver pix|quero ver o pix|simular pagamento|meus anuncios|minhas campanhas|meus grupos|saldo|propostas|retomar anuncio|sou anunciante|anunciante|administrador|admin|quero anunciar|anunciar|criar anuncio|novo anuncio|nova campanha|0|revisar)$/.test(q)&&!(invoked!==undefined&&/^(?:quero anunciar|quero divulgar|crie um anuncio)\b/.test(q))){
@@ -655,7 +677,7 @@ export class SelfAssistant{
   if(step==="DATE"){const date=dateInput(request,this.m.now());if(!date)return render(dateInput(request,this.m.now(),true)?"A data ou período informado já passou.":"Data ou período inválido.");d.date=date.date;d.window=ctx.agent?{...d.window,endDate:date.endDate}:{endDate:date.endDate};if(!ctx.agent)d.localTime=null;step=ctx.agent?afterCreative():"TIME";return render();}
   if(step==="TIME"){const t=timeInput(request);if(!t)return render("Horário inválido.");d.localTime=t.localTime;d.window={endDate:d.window?.endDate,...t.window};const slots=scheduleCandidates(d);if(!slots.some(x=>time(x)>this.m.now()))return render("A data e o horário informados já passaram. Escolha outro horário ou volte para alterar a data.");if(!slots.some(x=>time(x)>this.m.now()+hours(12)))return render("Esse horário ainda não passou, mas exige pelo menos 12h de antecedência.");step=ctx.agent?afterCreative():"GEO";return render();}
   if(step==="PRICE"){if(q==="mb_pref"||q==="preferencias"){step="PREF";return render();}if(q==="mb_price_auto"||q==="calcular valor"||q==="calcular"){d.pricingMode="AUTO";d.budgetCents=null;step="REACH";return render();}if(q==="mb_price_budget"){step="BUDGET";return render();}}
-  if(step==="PRICE"||step==="BUDGET"){const cents=parseReais(request)??(aiMode?budgetFromRequest(request,true):null);if(!cents)return render("Informe um valor em reais ou escolha Meta de pessoas.");d.budgetCents=cents;d.desiredAudience=null;d.pricingMode="BUDGET";step="FINAL";return render();}
+  if(step==="PRICE"||step==="BUDGET"){const cents=parseReais(request)??(aiMode?budgetFromRequest(request,true):null);if(!cents)return render("Informe um valor em reais ou escolha Meta de pessoas.");d.budgetCents=cents;d.pricingMode="BUDGET";step="FINAL";return render();}
   if(step==="PREF"){const map:Record<string,string>={mb_pref_geo:"GEO",mb_pref_reach:"REACH",mb_pref_date:"DATE"};if(q==="mb_pref_clear"){d.geo={};d.desiredAudience=null;d.targetGroup=null;step="PRICE";return render();}if(map[q]){step=map[q];return render();}return render();}
   if(step==="GEO"){const g=q==="mb_geo_skip"?{}:geoInput(request);if(!g)return render("Localização inválida.");d.geo=g;ctx.geoAnswered=true;step=ctx.agent?afterCreative():"PRICE";return render();}
   if(step==="REACH"){const n=request.replace(/\./g,"");if(!/^\d{1,7}$/.test(n)||Number(n)<1||Number(n)>1000000)return render("Informe uma quantidade entre 1 e 1.000.000.");d.desiredAudience=Number(n);d.pricingMode="AUTO";d.budgetCents=null;step="FINAL";return render();}

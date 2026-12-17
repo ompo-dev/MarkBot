@@ -173,6 +173,26 @@ test("optional Gemini layer interprets fields and drafts creative, preserving de
  await f.send("Confirmar");expect((await f.state()).flow_step).toBe("CAMPAIGN");expect(calls.length).toBe(6);
  await f.send("sair");await f.send("MarkBot");expect(f.out.at(-1)).toContain("Ativar IA");expect(calls.length).toBe(6);
 });
+test("official conversation retains reach and budget and rejects repeated model questions or unwanted links",async()=>{
+ const old=process.env.MARKBOT_CONVERSATION_MODE;process.env.MARKBOT_CONVERSATION_MODE="llm";
+ let calls=0;
+ const f=await deterministicFixture("Regression: coupon campaign",{officialConversationChannel:true,previewReadable:async()=>id()},{generate:async()=>{calls++;return {kind:"FLOW",role:"ADVERTISER",intent:"CREATE_AD",campaignPatch:{geo:{city:"Porto Alegre"},question:"Qual é o orçamento? geoAny=true"}};}});
+ try{
+  await db.query("INSERT INTO ai_flow_preferences(admin_id,identity_hash,enabled) VALUES($1,$2,true)",[f.a.id,f.identity]);
+  const draft={text:"Conheça nosso produto",title:"Conheça nosso produto",adFormat:"CTA",category:null,geo:{},date:null,localTime:null,budgetCents:null,desiredAudience:null,buttonPlan:[{type:"URL",label:"Visitar",url:"https://example.com"},{type:"COPY",label:"Copiar cupom",code:"CALDEIRA10"}]};
+  await db.query("INSERT INTO ai_self_sessions(admin_id,identity_hash,history,draft,flow_role,flow_step,flow_context,expires_at) VALUES($1,$2,'[]',$3,'ADVERTISER','AGENT',$4,now()+interval '15 minutes')",[f.a.id,f.identity,JSON.stringify(draft),JSON.stringify({agent:true,agentQuestion:"Qual o orçamento ou alcance desejado?"})]);
+  await f.send("10 pessoas");expect((await f.state()).draft.desiredAudience).toBe(10);
+  await f.send("Tech");expect((await f.state()).draft.category).toBe("TECH");
+  await f.send("Apenas botão de cópia de cupom");let s=await f.state();expect(s.draft.buttonPlan).toHaveLength(1);expect(s.draft.buttonPlan[0].code).toBe("CALDEIRA10");expect(s.pending).toBeNull();
+  await f.send("Sim");expect((await f.state()).flow_step).toBe("DATE");
+  await f.send("daqui a 4 dias");expect((await f.state()).flow_step).toBe("TIME");
+  await f.send("9h");expect((await f.state()).flow_step).toBe("GEO");
+  await f.send("Porto Alegre");s=await f.state();expect(s.draft.geo.city).toBe("Porto Alegre");expect(f.out.at(-1)).not.toContain("geoAny");expect(s.draft.desiredAudience).toBe(10);expect(calls).toBe(1);
+  // An explicit budget can still be added while retaining the reach goal.
+  await db.query("UPDATE ai_self_sessions SET flow_step='BUDGET',pending=NULL,pending_code=NULL WHERE admin_id=$1",[f.a.id]);
+  await f.send("150");s=await f.state();expect(s.draft.budgetCents).toBe(15000);expect(s.draft.desiredAudience).toBe(10);expect(s.pending.campaign.budgetCents).toBe(15000);expect(s.active_campaign_id).toBeNull();expect(s.pending.creative.mixedButtons).toHaveLength(1);
+ }finally{if(old===undefined)delete process.env.MARKBOT_CONVERSATION_MODE;else process.env.MARKBOT_CONVERSATION_MODE=old;}
+});
 test("agent preserves valid fields when Gemini returns malformed geography or extra fields",async()=>{
  const result=await campaignTurn({generate:async()=>({text:"Promoção na nossa loja de roupas em Porto Alegre",category:"RETAIL",geo:"Porto Alegre",format:"IMAGE",ctaLabel:"Comprar agora",question:"Qual é a promoção e quais são os links?",budgetCents:"invalid",extra:"ignored"})},"Anúncio da loja de roupas em Porto Alegre",[],{},now,["IMAGE"]);
  expect(result?.category).toBe("RETAIL");expect(result?.geo).toBeNull();expect(result?.budgetCents).toBeNull();expect(result?.question).toContain("Qual é a promoção");
