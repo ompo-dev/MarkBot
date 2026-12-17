@@ -1,6 +1,7 @@
 import {z} from "zod";
 import {all,one} from "../../packages/db";
-import {CampaignInput,Creative,hours,requireThat,time} from "../../packages/domain";
+import {CampaignInput,Creative,hours,requireThat,time,type Geo} from "../../packages/domain";
+import {brazilianState,isBrazil} from "../../packages/domain/brazil";
 import {readOwnedMedia,upload} from "../../packages/campaigns/media";
 import type {Actor,Market} from "../../packages/campaigns/market";
 import {pricingFactors,quote,quoteV2} from "../../packages/pricing";
@@ -16,6 +17,13 @@ const priceInput=webCampaign.pick({geo:true,desiredAudience:true}).extend({
 }).strict();
 const previewKind="WEB_CAMPAIGN_PREVIEW";
 
+function brazilianCampaignGeo(geo:Geo):Geo{
+  requireThat(!geo.country||isBrazil(geo.country),"BRAZIL_ONLY_CAMPAIGN",400);
+  const state=geo.state?brazilianState(geo.state)?.uf:undefined;
+  requireThat(!geo.state||state,"INVALID_BRAZIL_STATE",400);
+  return {country:"Brasil",state,city:geo.city,neighborhood:geo.neighborhood,street:geo.street};
+}
+
 export class WebCampaigns {
   constructor(private market:Market,private connector:ConnectionService){}
 
@@ -27,13 +35,14 @@ export class WebCampaigns {
     this.market.role(a,"ADMIN");
     const x=priceInput.parse(input),at=x.scheduledAt?time(x.scheduledAt):undefined,now=this.market.now();
     requireThat(at===undefined||at>now+hours(12),"BOOKING_CUTOFF");
+    const geo=brazilianCampaignGeo(x.geo);
     const config=await this.market.pricingConfig(this.market.db);
     const creative={presentation:x.presentation,media:x.hasMedia?[true]:[]};
     const estimate=(members:number,scarcity=0)=>config.version===2
-      ? quoteV2(members,1000,0,pricingFactors(x.geo,at,now,creative,scarcity,1),config.parameters)
-      : quote(members,x.geo,1000,0);
+      ? quoteV2(members,1000,0,pricingFactors(geo,at,now,creative,scarcity,1),config.parameters)
+      : quote(members,geo,1000,0);
     const reference=estimate(1000);
-    const inventory=x.category&&x.scheduledAt?await this.market.estimateInventory({...x,category:x.category,scheduledAt:x.scheduledAt,creative}):null;
+    const inventory=x.category&&x.scheduledAt?await this.market.estimateInventory({...x,geo,category:x.category,scheduledAt:x.scheduledAt,creative}):null;
     const estimatedCents=inventory&&inventory.coverage>=x.desiredAudience?inventory.cost:estimate(x.desiredAudience,at===undefined?0:1).gross;
     return {centsPerThousand:"centsPerThousand" in reference?reference.centsPerThousand:reference.gross,estimatedCents};
   }
@@ -47,12 +56,13 @@ export class WebCampaigns {
   async create(a:Actor,input:unknown){
     this.market.role(a,"ADMIN");
     const {campaign,creative}=draft.parse(input);
+    const geo=brazilianCampaignGeo(campaign.geo);
     requireThat(!["BUTTONS","LIST"].includes(creative.presentation??"")||creative.actions?.length,"INVALID_ACTIONS",400);
     requireThat(process.env.MARKBOT_MODE!=="cloud-sandbox"||!creative.media.length,"PERSISTENT_STORAGE_REQUIRED",503);
     const consent=await this.consent(a);
     requireThat(consent,"SELF_CHAT_DISABLED");
     const profile=await this.market.linkedAdvertiser(a);
-    const created=await this.market.createCampaign(profile,{...campaign,mode:"SIMULATED"},{creative,enqueue:async(q,cid,rid)=>{
+    const created=await this.market.createCampaign(profile,{...campaign,geo,mode:"SIMULATED"},{creative,enqueue:async(q,cid,rid)=>{
       const current=await one(q,"SELECT 1 FROM self_chat_consent WHERE admin_id=$1 AND identity_hash=$2 AND enabled FOR SHARE",[a.id,consent.identity_hash]);
       requireThat(current,"SELF_CHAT_DISABLED");
       await q.query("INSERT INTO outbox(id,user_id,text,kind) VALUES($1,$2,$3,$4)",[rid,a.id,consent.identity_hash,previewKind]);

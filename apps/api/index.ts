@@ -1,5 +1,6 @@
 import { Elysia } from "elysia";
 import {legalResponse} from "../web/seo/legal";
+import {BrazilianLocations} from "../../services/brazilian-locations";
 import { z } from "zod";
 import { openDb, one, all } from "../../packages/db";
 import { Market, type Actor } from "../../packages/campaigns/market";
@@ -43,6 +44,7 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
   const abacate = new AbacateSandbox(m);
   const publicationLab = new PublicationLab(m,connector);
   const commands=new CommandBus(m.db);
+  const locations=new BrazilianLocations();
   const localHost = (request: Request) => {
     const host = request.headers.get("host") ?? "";
     const origin = request.headers.get("origin");
@@ -366,6 +368,15 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       command(request,body,a=>m.createCampaign(a,body)),
     )
     .post("/v1/advertiser/web-campaigns/estimate",async({request,body})=>selfChat.webCampaigns.price(await auth(request),body))
+    .get("/v1/advertiser/locations/cities/:uf",async({request,params})=>{
+      m.role(await auth(request),"ADMIN");
+      return locations.cities(params.uf);
+    })
+    .post("/v1/advertiser/locations/cep",async({request,body})=>{
+      m.role(await auth(request),"ADMIN");
+      const {cep}=z.object({cep:z.string()}).strict().parse(body);
+      return locations.postalCode(cep);
+    })
     .post("/v1/advertiser/web-campaigns",async({request,body})=>command(request,body,a=>selfChat.webCampaigns.create(a,body)))
     .get("/v1/advertiser/web-campaigns/:id",async({request,params})=>selfChat.webCampaigns.status(await auth(request),sid.parse(params.id)))
     .post("/v1/advertiser/web-campaigns/:id/approve",async({request,params,body})=>{

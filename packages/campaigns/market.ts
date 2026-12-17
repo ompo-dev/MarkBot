@@ -10,6 +10,7 @@ import {
   Creative,
   Rules,
   geoMatches,
+  geoInventoryKeys,
   geoSearchKey,
   localWindow,
   hours,
@@ -570,7 +571,8 @@ export class Market {
   private async candidateInventory(q:Query,c:Row,now:number,ids?:string[]){
     // Fetch the effective rule and valid connection with each destination;
     // no per-destination DB round trips.
-    return all(q,"SELECT d.*,r.id AS rule_id,r.rules AS rule_json,r.share_bps AS rule_share FROM destinations d JOIN LATERAL (SELECT id,rules,share_bps FROM destination_rules WHERE destination_id=d.id AND effective_at<=$4 ORDER BY version DESC LIMIT 1) r ON true WHERE d.state='ACTIVE' AND d.mode=$1 AND d.verified_at IS NOT NULL AND d.authorized_at IS NOT NULL AND ($2::text IS NULL OR d.id=$2) AND (geo_match IS NULL OR geo_match @> $3::jsonb) AND ($5::text[] IS NULL OR d.id=ANY($5::text[])) AND (d.mode<>'SIMULATED' OR EXISTS(SELECT 1 FROM connections k WHERE k.id=d.connection_id AND k.admin_id=d.admin_id AND k.state='SIMULATED')) AND (r.rules->'categories') @> $6::jsonb",[c.mode,c.target_destination_id??null,JSON.stringify(geoSearchKey(c.geo)),iso(now),ids??null,JSON.stringify([c.category])]);
+    const [geo,geoAlternate]=geoInventoryKeys(c.geo);
+    return all(q,"SELECT d.*,r.id AS rule_id,r.rules AS rule_json,r.share_bps AS rule_share FROM destinations d JOIN LATERAL (SELECT id,rules,share_bps FROM destination_rules WHERE destination_id=d.id AND effective_at<=$4 ORDER BY version DESC LIMIT 1) r ON true WHERE d.state='ACTIVE' AND d.mode=$1 AND d.verified_at IS NOT NULL AND d.authorized_at IS NOT NULL AND ($2::text IS NULL OR d.id=$2) AND (geo_match IS NULL OR geo_match @> $3::jsonb OR geo_match @> $7::jsonb) AND ($5::text[] IS NULL OR d.id=ANY($5::text[])) AND (d.mode<>'SIMULATED' OR EXISTS(SELECT 1 FROM connections k WHERE k.id=d.connection_id AND k.admin_id=d.admin_id AND k.state='SIMULATED')) AND (r.rules->'categories') @> $6::jsonb",[c.mode,c.target_destination_id??null,JSON.stringify(geo),iso(now),ids??null,JSON.stringify([c.category]),JSON.stringify(geoAlternate)]);
   }
   private async eligibleInventory(q:Query,c:Row,inventory:Row[],now:number,existing?:Set<string>){
     const at=time(c.scheduled_at);

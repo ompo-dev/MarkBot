@@ -1,6 +1,8 @@
 import React,{useCallback,useEffect,useRef,useState} from "react";
 import {Plus,X} from "lucide-react";
 import type {Geo} from "../../packages/domain";
+import {brazilianStates} from "../../packages/domain/brazil";
+import type {Municipality,PostalAddress} from "../../services/brazilian-locations";
 import {formats,parseReais,type AdFormat} from "../../services/whatsapp-connector/ad-formats";
 import {dataStore,useDashboardQuery,type Api} from "./data-store";
 import {Button,Card,Heading,Text,Alert,AlertContent,AlertDescription} from "./johnbot-ui-exports";
@@ -10,7 +12,8 @@ import {SearchSelect} from "./johnbot/src/components/molecules/select";
 const root="/v1/advertiser/web-campaigns";
 const currency=new Intl.NumberFormat("pt-BR",{style:"currency",currency:"BRL"});
 const money=(cents:number)=>currency.format(cents/100);
-const geoFields:[keyof Geo,string][]=[["continent","Continente"],["country","País"],["state","Estado"],["city","Cidade"],["neighborhood","Bairro"],["street","Rua"]];
+const locations="/v1/advertiser/locations";
+const stateOptions=[{uf:"",name:"Todos os estados"},...brazilianStates];
 const cloud=document.querySelector('meta[name="markbot-cloud"]')?.getAttribute("content")==="true";
 const mediaFormats=["IMAGE","VIDEO","CAROUSEL"];
 const mediaKind=(file:File)=>file.type.startsWith("video/")?"VIDEO" as const:"IMAGE" as const;
@@ -21,12 +24,15 @@ type PreviewStatus={whatsapp:string;status:string;revisionId:string;hash:string}
 type Price={centsPerThousand:number;estimatedCents:number};
 type Estimate={key:string;price?:Price;error?:string};
 type ActionOption={id:number;text:string};
+type CampaignGeo=Pick<Geo,"state"|"city"|"neighborhood"|"street">;
 const actionLimits={BUTTONS:{count:3,length:20,label:"Botão"},LIST:{count:10,length:24,label:"Item"}};
 const formatOptions=formats.filter(format=>!cloud||!mediaFormats.includes(format.id));
 const minimumNoticeMs=12*3600000;
 const reachMessage="Informe uma meta entre 1 e 1.000.000 de pessoas.";
 const messages:Record<string,string>={
   BOOKING_CUTOFF:"Escolha um horário com mais de 12 horas de antecedência.",
+  INVALID_BRAZIL_STATE:"Selecione um estado brasileiro.",
+  POSTAL_CODE_NOT_FOUND:"CEP não encontrado. Confira os 8 dígitos ou preencha o local manualmente.",
   SELF_CHAT_DISABLED:"Conecte seu WhatsApp e autorize o chat «Mensagem para você mesmo» para enviar a prévia.",
   INVALID_INPUT:"Confira os campos do anúncio, a programação e os links HTTPS.",
   INVALID_ACTIONS:"Informe opções diferentes para as respostas.",
@@ -47,6 +53,101 @@ function Field({label,optional,children}:{label:string;optional?:boolean;childre
 }
 function ErrorMessage({message}:{message:string}){
   return message?<Alert tone="danger" role="alert"><AlertContent><AlertDescription>{message}</AlertDescription></AlertContent></Alert>:null;
+}
+
+function CampaignLocation({api,value,onChange,onLookup,busy}:{api:Api;value:CampaignGeo;onChange:(geo:CampaignGeo)=>void;onLookup:(pending:boolean)=>void;busy:boolean}){
+  const [cep,setCep]=useState("");
+  const [postal,setPostal]=useState<{cep:string;error?:string}|null>(null);
+  const [cityDirectory,setCityDirectory]=useState<{state:string;cities:Municipality[];error?:boolean}|null>(null);
+  const [retryCities,setRetryCities]=useState(0);
+  const state=value.state??"";
+  const cepDigits=cep.replace(/\D/g,"");
+  const currentPostal=postal?.cep===cepDigits?postal:null;
+  const directory=cityDirectory?.state===state?cityDirectory:null;
+  const cityNames=directory?.cities.map(city=>city.name)??[];
+  if(value.city&&!cityNames.includes(value.city))cityNames.unshift(value.city);
+  const cityPlaceholder=!state?"Selecione um estado":!directory?"Carregando cidades…":directory.error&&!value.city?"Cidades indisponíveis":"Todas as cidades";
+
+  useEffect(()=>{
+    if(!state)return;
+    let active=true;
+    void api(locations+"/cities/"+encodeURIComponent(state)).then(
+      (cities:Municipality[])=>{if(active)setCityDirectory({state,cities});},
+      ()=>{if(active)setCityDirectory({state,cities:[],error:true});},
+    );
+    return ()=>{active=false;};
+  },[api,state,retryCities]);
+
+  useEffect(()=>{
+    if(cepDigits.length!==8)return;
+    let active=true;
+    const timer=window.setTimeout(()=>{
+      void api(locations+"/cep","POST",{cep:cepDigits}).then(
+        (address:PostalAddress)=>{
+          if(!active)return;
+          onChange({state:address.state,city:address.city,neighborhood:address.neighborhood,street:address.street});
+          setPostal({cep:cepDigits});
+          onLookup(false);
+        },
+        error=>{
+          if(!active)return;
+          setPostal({cep:cepDigits,error:messages[error?.message]??"Não foi possível consultar o CEP. Você pode preencher o local manualmente."});
+          onLookup(false);
+        },
+      );
+    },350);
+    return ()=>{active=false;window.clearTimeout(timer);};
+  },[api,cepDigits,onChange,onLookup]);
+
+  function editCep(input:string){
+    const digits=input.replace(/\D/g,"").slice(0,8);
+    if(digits!==cepDigits){
+      setPostal(null);
+      onLookup(digits.length===8);
+    }
+    setCep(digits.length>5?digits.slice(0,5)+"-"+digits.slice(5):digits);
+  }
+  function selectState(uf:string){
+    if(uf===state)return;
+    editCep("");
+    setCityDirectory(null);
+    onChange({state:uf||undefined});
+  }
+  function selectCity(city:string){
+    if(city===(value.city??""))return;
+    editCep("");
+    onChange({state,city:city||undefined});
+  }
+  function editAddress(key:"neighborhood"|"street",text:string){
+    if(cepDigits.length===8&&!currentPostal)editCep("");
+    onChange({...value,[key]:text});
+  }
+  const cities=["",...cityNames];
+  return <>
+    <Text as="p" tone="muted" variant="caption">Brasil incluído no preço-base.</Text>
+    <div className="mb-compose-fields">
+      <Field label="CEP" optional><input inputMode="numeric" autoComplete="off" maxLength={9} placeholder="00000-000" value={cep} onChange={e=>editCep(e.target.value)}/></Field>
+      <Field label="Estado" optional>{labelId=><SearchSelect aria-labelledby={labelId} options={stateOptions}
+        value={stateOptions.find(option=>option.uf===state)??null} disabled={busy}
+        label={option=>option.uf?option.name+" ("+option.uf+")":option.name}
+        optionValue={option=>option.uf||"all"} onChange={option=>selectState(option.uf)}/>}</Field>
+      <Field label="Cidade" optional>{labelId=><SearchSelect aria-labelledby={labelId} options={cities}
+        value={value.city??""} disabled={busy||!state||!directory||cityNames.length===0}
+        label={city=>city||cityPlaceholder}
+        optionValue={city=>city||"all"} onChange={selectCity}/>}</Field>
+    </div>
+    {cepDigits.length===8&&<Text as="p" tone={currentPostal?.error?"danger":"muted"} variant="caption" role="status">
+      {currentPostal?.error??(currentPostal?"Endereço preenchido pelo CEP.":"Consultando CEP…")}
+    </Text>}
+    {directory?.error&&<div className="mb-between mb-wrap">
+      <Text as="p" tone="muted" variant="caption">Não foi possível carregar as cidades.</Text>
+      <Button type="button" size="sm" variant="outline" onClick={()=>{setCityDirectory(null);setRetryCities(n=>n+1);}}>Tentar novamente</Button>
+    </div>}
+    <div className="mb-compose-fields">
+      <Field label="Bairro" optional><input maxLength={80} value={value.neighborhood??""} onChange={e=>editAddress("neighborhood",e.target.value)}/></Field>
+      <Field label="Rua" optional><input maxLength={150} value={value.street??""} onChange={e=>editAddress("street",e.target.value)}/></Field>
+    </div>
+  </>;
 }
 
 export function WebCampaignStatus({api,id,initial=false,onApproved}:{api:Api;id:string;initial?:boolean;onApproved?:()=>void}){
@@ -85,7 +186,7 @@ export function WebCampaignStatus({api,id,initial=false,onApproved}:{api:Api;id:
 
 export function AdvertiserComposer({api,categories,onClose,onCreated}:{api:Api;categories:Record<string,string>;onClose:()=>void;onCreated:()=>void}){
   const [title,setTitle]=useState(""),[text,setText]=useState(""),[category,setCategory]=useState("");
-  const [format,setFormat]=useState<AdFormat>("TEXT"),[geo,setGeo]=useState<Geo>({});
+  const [format,setFormat]=useState<AdFormat>("TEXT"),[geo,setGeo]=useState<CampaignGeo>({});
   const [date,setDate]=useState(""),[hour,setHour]=useState(""),[reach,setReach]=useState("1000"),[budget,setBudget]=useState("");
   const [link,setLink]=useState(""),[cta,setCta]=useState("");
   const [options,setOptions]=useState<Record<keyof typeof actionLimits,ActionOption[]>>({
@@ -96,6 +197,7 @@ export function AdvertiserComposer({api,categories,onClose,onCreated}:{api:Api;c
   const [estimate,setEstimate]=useState<Estimate|null>(null),[saved,setSaved]=useState<Saved|null>(null);
   const [busy,setBusy]=useState(false),[failure,setFailure]=useState("");
   const [quoteAttempt,setQuoteAttempt]=useState(0);
+  const [lookingUpCep,setLookingUpCep]=useState(false);
   const request=useRef<{body:string;key:string}|null>(null);
   const quoteRequest=useRef<{api:Api;key:string;promise:Promise<Price>}|null>(null);
   const nextOptionId=useRef(1),optionFocus=useRef<number|null>(null);
@@ -160,7 +262,7 @@ export function AdvertiserComposer({api,categories,onClose,onCreated}:{api:Api;c
   }
   async function save(event:React.FormEvent){
     event.preventDefault();
-    if(busy)return;
+    if(busy||lookingUpCep)return;
     setBusy(true);
     setFailure("");
     try{
@@ -259,7 +361,7 @@ export function AdvertiserComposer({api,categories,onClose,onCreated}:{api:Api;c
       </fieldset>
       <fieldset disabled={busy}>
         <legend>Segmentação e programação</legend>
-        <div className="mb-compose-fields">{geoFields.map(([key,label])=><Field key={key} label={label} optional><input maxLength={80} value={geo[key]??""} onChange={e=>setGeo({...geo,[key]:e.target.value})}/></Field>)}</div>
+        <CampaignLocation api={api} value={geo} onChange={setGeo} onLookup={setLookingUpCep} busy={busy}/>
         <div className="mb-compose-fields">
           <Field label="Data da publicação"><input type="date" required value={date} onChange={e=>setDate(e.target.value)}/></Field>
           <Field label="Horário de Brasília"><input type="time" required value={hour} onChange={e=>setHour(e.target.value)}/></Field>
@@ -281,7 +383,7 @@ export function AdvertiserComposer({api,categories,onClose,onCreated}:{api:Api;c
       <ErrorMessage message={failure}/>
       <div className="mb-between mb-wrap">
         <Text tone="muted" variant="caption">A prévia será enviada ao seu chat «Mensagem para você mesmo».</Text>
-        <Button type="submit" disabled={busy}>{busy?"Processando…":"Criar anúncio e enviar prévia"}</Button>
+        <Button type="submit" disabled={busy||lookingUpCep}>{busy?"Processando…":"Criar anúncio e enviar prévia"}</Button>
       </div>
     </form>
   </Card>;

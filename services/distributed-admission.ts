@@ -34,7 +34,7 @@ export class DistributedAdmission {
  }
  async account(id:string,write:boolean,path:string){
   await this.take("account:"+id+":"+write,write?20:60,write?40:120);
-  if(path.endsWith("/match")||write&&(path.startsWith("/v1/connector/whatsapp/")||path==="/v1/advertiser/web-campaigns/estimate"))await this.take("costly:"+id,2,8);
+  if(path.endsWith("/match")||write&&(path.startsWith("/v1/connector/whatsapp/")||["/v1/advertiser/web-campaigns/estimate","/v1/advertiser/locations/cep"].includes(path)))await this.take("costly:"+id,2,8);
  }
  close(){this.redis.disconnect();}
 }

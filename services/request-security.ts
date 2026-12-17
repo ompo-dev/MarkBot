@@ -71,7 +71,7 @@ export class RequestSecurity {
  }
  account(actorId:string,write:boolean,path:string){
   if(!this.take("account:"+actorId+":"+write,write?20:60,write?40:120))this.limited();
-  if((path.endsWith("/match")||write&&(path.startsWith("/v1/connector/whatsapp/")||path==="/v1/advertiser/web-campaigns/estimate"))&&!this.take("costly:"+actorId,2,8))this.limited();
+  if((path.endsWith("/match")||write&&(path.startsWith("/v1/connector/whatsapp/")||["/v1/advertiser/web-campaigns/estimate","/v1/advertiser/locations/cep"].includes(path)))&&!this.take("costly:"+actorId,2,8))this.limited();
  }
 }
 export async function readBoundedBody(request:Request,limit:number){

@@ -3,6 +3,7 @@ WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
 COPY apps/web apps/web
+COPY packages/domain/brazil.ts packages/domain/
 COPY services/advertiser-series.ts services/dashboard-page.ts services/financial-series.ts services/
 COPY services/whatsapp-connector/ad-formats.ts services/whatsapp-connector/
 COPY scripts/build-web.ts scripts/build-web.ts

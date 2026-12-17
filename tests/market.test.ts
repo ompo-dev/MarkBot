@@ -518,6 +518,19 @@ test("indexed geographic matching preserves accent and case equivalence",async()
   await m.configureGroup(f.admin,f.d.id,"FOOD",{...original,city:original.city.toUpperCase().replace("CIDADE","CIDADÉ")},rules);
   expect((await m.match(f.adv,f.c.id)).offers).toBe(1);
 });
+test("Brazilian campaign matching recognizes full state names in older groups",async()=>{
+ const f=await setup();
+ const {city}=(await one(db,"SELECT geo FROM destinations WHERE id=$1",[f.d.id])).geo;
+ const target={country:"Brasil",state:"RS",city};
+ const olderGroup={state:"Rio Grande do Sul",city};
+ expect(geoMatches(target,olderGroup)).toBe(true);
+ expect(geoMatches(target,{...olderGroup,country:"Uruguai"})).toBe(false);
+ await m.configureGroup(f.admin,f.d.id,"FOOD",olderGroup,rules);
+ const c=await m.createCampaign(f.adv,{title:"Campanha Brasil",category:"FOOD",geo:target,desiredAudience:1000,budgetCents:35000,scheduledAt:f.scheduledAt,mode:"SIMULATED"});
+ const revision=await m.addCreative(f.adv,c.id,{text:"Campanha para o estado"});
+ await m.approveCreative(f.adv,c.id,revision.id,revision.hash);
+ expect((await m.match(f.adv,c.id)).offers).toBe(1);
+});
 test("self-chat consent follows the explicitly selected connected identity",async()=>{
   const a=await m.createUser("Multi-account consent","ADMIN"),sent:string[]=[];
   const connector={selfIdentity:(_a:unknown,cid?:string)=>cid==="second"?"identity-second":"identity-first",hasConnectedIdentity:(_a:unknown,i:string)=>["identity-first","identity-second"].includes(i),sendSelf:async(_a:unknown,i:string)=>{sent.push(i);return id()}} as unknown as ConnectionService;
@@ -739,7 +752,7 @@ test("web milheiro rises as location filters narrow",async()=>{
  const owner=await m.createUser("Pricing advertiser","ADMIN");
  const app=buildApp(m),scheduledAt=new Date(now+hours(72)).toISOString();
  const rates=[];
- for(const geo of [{},{country:"Brasil"},{city:"Gravataí"},{state:"RS",city:"Gravataí"},{state:"RS",city:"Gravataí",neighborhood:"Centro"},{state:"RS",city:"Gravataí",neighborhood:"Centro",street:"Rua Brasil"}]){
+ for(const geo of [{},{city:"Gravataí"},{state:"RS",city:"Gravataí"},{state:"RS",city:"Gravataí",neighborhood:"Centro"},{state:"RS",city:"Gravataí",neighborhood:"Centro",street:"Rua Brasil"}]){
   const response=await app.handle(new Request("http://localhost/v1/advertiser/web-campaigns/estimate",{
    method:"POST",headers:{Authorization:"Bearer "+owner.token,"Content-Type":"application/json"},
    body:JSON.stringify({geo,desiredAudience:1000,scheduledAt,presentation:"TEXT"}),
@@ -762,6 +775,8 @@ test("web price starts before scheduling and follows audience and location",asyn
  };
  const broad=await estimate({}),local=await estimate({geo:{city:"Gravataí"}});
  expect(broad.status).toBe(200);expect(local.status).toBe(200);
+ expect(await estimate({geo:{country:"Brasil",continent:"América do Sul"}})).toEqual(broad);
+ expect((await estimate({geo:{country:"Argentina"}})).status).toBe(400);
  expect(local.body.centsPerThousand).toBeGreaterThan(broad.body.centsPerThousand);
  const double=await estimate({geo:{city:"Gravataí"},desiredAudience:2000});
  expect(double.body.centsPerThousand).toBe(local.body.centsPerThousand);

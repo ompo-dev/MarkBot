@@ -5,6 +5,7 @@ import {
   type Rules,
   requireThat,
 } from "../domain";
+import {isBrazil} from "../domain/brazil";
 export function openness(r: Rules) {
   const C = (100 * r.categories.length) / categories.length,
     D = (100 * r.days.length) / 7,
@@ -27,9 +28,9 @@ export function quote(
   shareBps: number,
   minPayoutCents: number,
 ) {
-  const factor = [7000, 7500, 8500, 9000, 10000, 14500, 17000][
-    geoKeys.filter((k) => geo[k]).length
-  ];
+  const brazilDefault=geo.country&&!geo.continent&&isBrazil(geo.country);
+  const filterCount=geoKeys.filter(key=>geo[key]&&!(key==="country"&&brazilDefault)).length;
+  const factor = [7000, 7500, 8500, 9000, 10000, 14500, 17000][filterCount];
   const denom = 10000 - shareBps - 600;
   requireThat(denom > 0, "PLACEMENT_INVIAVEL");
   const floor = Math.max(
@@ -79,7 +80,8 @@ export function quoteV2(members:number,shareBps:number,minPayoutCents:number,fac
 const hourFormatter=new Intl.DateTimeFormat("en-GB",{timeZone:"America/Sao_Paulo",hour:"2-digit",hourCycle:"h23"});
 export function pricingFactors(geo:Geo,scheduledAt:number|undefined,now:number,creative?:{presentation?:string;format?:string;media?:unknown[]},scarcity=0,categoryPrecision=0):PricingFactors{
   const hour=scheduledAt===undefined?0:Number(hourFormatter.format(new Date(scheduledAt)));
-  const depth=geo.street?1:geo.neighborhood?.85:geo.city?.65:geo.state?.35:geo.country?.15:geo.continent?.05:0;
-  const geoPrecision=Math.min(1,.8*depth+.2*geoKeys.filter(key=>geo[key]).length/geoKeys.length);
+  const country=geo.country&&!isBrazil(geo.country);
+  const depth=geo.street?1:geo.neighborhood?.85:geo.city?.65:geo.state?.35:country?.15:geo.continent?.05:0;
+  const geoPrecision=Math.min(1,.8*depth+.2*geoKeys.filter(key=>key==="country"?country:geo[key]).length/geoKeys.length);
   return {geo:geoPrecision,category:categoryPrecision,scarcity,time:hour>=18&&hour<22?1:hour>=8&&hour<18?.5:0,urgency:scheduledAt===undefined?0:Math.max(0,Math.min(1,1-(scheduledAt-now)/86400000/3)),complexity:creative?.format==="CAROUSEL"||creative?.presentation==="CAROUSEL"?1:creative?.presentation==="VIDEO"?.8:creative?.media?.length?.5:creative?.presentation==="LIST"?.3:creative?.presentation==="BUTTONS"||creative?.presentation==="CTA"?.2:0};
 }

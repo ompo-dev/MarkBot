@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { createHash, randomUUID } from "node:crypto";
+import {brazilianState,isBrazil,normalizeLocation} from "./brazil";
 export const id = () => randomUUID();
 export const hash = (v: string) => createHash("sha256").update(v).digest("hex");
 export function canonicalJson(value: unknown): string {
@@ -56,7 +57,7 @@ export const Geo = z
     state: z.string().min(1).max(80).optional(),
     city: z.string().min(1).max(80).optional(),
     neighborhood: z.string().min(1).max(80).optional(),
-    street: z.string().min(1).max(80).optional(),
+    street: z.string().min(1).max(150).optional(),
   })
   .strict();
 export type Geo = z.infer<typeof Geo>;
@@ -145,15 +146,27 @@ export const DestinationInput = z
   })
   .strict();
 export function geoMatches(target: Geo, actual: Geo) {
-  return geoKeys.every(
-    (k) =>
-      !target[k] ||
-      actual[k]?.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLocaleLowerCase("pt-BR") ===
-        target[k]?.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLocaleLowerCase("pt-BR"),
-  );
+  const brazil=!target.country||isBrazil(target.country);
+  return geoKeys.every(key=>{
+    const expected=target[key],found=actual[key];
+    if(!expected)return true;
+    if(key==="country"&&brazil)return found?isBrazil(found):!actual.continent||normalizeLocation(actual.continent)==="america do sul";
+    if(key==="state"&&brazil&&found&&(!actual.country||isBrazil(actual.country))){
+      const state=brazilianState(expected);
+      if(state)return state.uf===brazilianState(found)?.uf;
+    }
+    return found!==undefined&&normalizeLocation(found)===normalizeLocation(expected);
+  });
 }
 export function geoSearchKey(geo: Geo) {
-  return Object.fromEntries(geoKeys.filter(k=>geo[k]).map(k=>[k,geo[k]!.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLocaleLowerCase("pt-BR")]));
+  return Object.fromEntries(geoKeys.filter(k=>geo[k]).map(k=>[k,normalizeLocation(geo[k]!)]));
+}
+export function geoInventoryKeys(geo:Geo){
+  const key=geoSearchKey(geo);
+  // Brazil is implicit for legacy groups. State keys may contain a UF or its name.
+  if(geo.country&&isBrazil(geo.country))delete key.country;
+  const state=geo.state&&(!geo.country||isBrazil(geo.country))?brazilianState(geo.state):undefined;
+  return state?[{...key,state:normalizeLocation(state.uf)},{...key,state:normalizeLocation(state.name)}]:[key,key];
 }
 export const hours = (n: number) => n * 3600000;
 export const time = (v: string | Date) => new Date(v).getTime();

@@ -124,6 +124,8 @@ export function SelectItem(props: SelectItemProps): JSX.Element {
 /** "new_york", "new york" and "America/New-York" match each other. */
 const searchText = (text: string) =>
   text
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .replace(/[\s_/-]+/g, " ")
     .trim();

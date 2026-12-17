@@ -84,7 +84,7 @@ export const privacy:LegalDocument={
    "Você pode desligar a integração no painel ou remover o dispositivo em «Dispositivos conectados» no WhatsApp. A desvinculação é diferente de um pedido de exclusão do histórico e dos dados da conta."
   ],links:[whatsappTerms]},
   {id:"compartilhamento",title:"Compartilhamento e prestadores",paragraphs:[
-   "Usamos provedores de infraestrutura para hospedagem, armazenamento e filas, incluindo Vercel, Supabase e o serviço Redis contratado para a implantação. O WhatsApp processa as mensagens e o pareamento conforme suas próprias políticas.",
+   "Usamos provedores de infraestrutura para hospedagem, armazenamento e filas, incluindo Vercel, Supabase e o serviço Redis contratado para a implantação. O WhatsApp processa as mensagens e o pareamento conforme suas próprias políticas. Se você usar o preenchimento de endereço, o CEP informado é enviado ao serviço de consulta dos Correios ou ao ViaCEP para obter os dados de localização.",
    "Para analisar uma proposta, o administrador do espaço pode receber o criativo, a categoria, as condições e o horário da campanha. As informações de distribuição exibidas ao anunciante são agregadas. Dados também podem ser compartilhados quando houver obrigação legal ou requisição válida de autoridade competente.",
    "Quando você usa um recurso de IA opcional, dados necessários ao pedido, como a instrução e trechos do criativo, podem ser enviados ao Google Gemini, se configurado. Quando houver um intermediador de pagamento em sandbox, ele pode receber os dados necessários para criar e conciliar a cobrança de teste, como o identificador e o valor."
   ]},
