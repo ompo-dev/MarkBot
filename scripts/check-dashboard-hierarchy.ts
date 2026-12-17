@@ -11,8 +11,7 @@ try{
  await page.goto("http://127.0.0.1:39002");
  await page.getByRole("checkbox",{name:"Dados mock"}).check();
  assert.equal(await page.getByRole("tab",{name:"Owner",exact:true}).count(),0);
- assert.equal(await page.getByRole("link",{name:"Abrir WhatsApp"}).count(),0);
- assert.equal(await page.getByRole("button",{name:"Abrir WhatsApp"}).isDisabled(),true);
+ assert.equal(await page.getByRole("link",{name:"Abrir WhatsApp"}).getAttribute("href"),"https://wa.me/555121850797?text=markbot");
  assert.equal(await page.locator(".mb-workspace-marketplace .mb-contact").count(),1);
  await page.getByRole("tab",{name:"Anunciante",exact:true}).click();
  await page.locator(".mb-stat .recharts-surface").first().waitFor();

@@ -1,6 +1,7 @@
 import {legalLinks,site} from "./content";
 import {escapeHtml,legalNavigation} from "./render";
 import {privacy,terms,type LegalDocument,type LegalLink} from "./legal-content";
+import {MARKBOT_OFFICIAL_PHONE} from "../../../packages/domain/official-contact";
 
 const e=escapeHtml;
 const date="2026-12-17";
@@ -15,7 +16,7 @@ function contact(page:keyof typeof pages,env:Record<string,string|undefined>){
  const name=env.MARKBOT_LEGAL_NAME?.trim();
  const cnpj=env.MARKBOT_LEGAL_CNPJ?.trim();
  const email=env.MARKBOT_PRIVACY_EMAIL?.trim();
- const phone=env.MARKBOT_CONTACT_PHONE?.trim();
+ const phone=env.MARKBOT_CONTACT_PHONE?.trim()||MARKBOT_OFFICIAL_PHONE;
  const links:LegalLink[]=[];
  if(email&&/^[a-z0-9.!_+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(email)){
   links.push({href:"mailto:"+email,label:"Enviar e-mail a "+email});

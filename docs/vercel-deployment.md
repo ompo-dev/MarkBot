@@ -90,11 +90,18 @@ Web group settings no longer expose minimum payout, exclusivity, extra
 review or automatic approval. Saving through this endpoint writes neutral
 values for these options and requires manual approval. Historical rule
 versions and other enrollment workflows are preserved.
-The marketplace contact opens the connected user's own chat through an
-authenticated, non-cacheable redirect. The destination comes from the
-verified WhatsApp session (including PN/LID mapping), never from the
-pairing input or a global number. Without a connected account it is disabled.
-MARKBOT_CONTACT_PHONE is separate and remains an optional legal contact.
+The public contact is +55 (51) 2185-0797, available without pairing on the
+website. The operator must pair this official WhatsApp account in the
+existing panel; only a verified connected socket for that exact number
+accepts inbound public conversations. Personal accounts still use self-chat.
+The public assistant keeps encrypted, independent chat context in Redis
+for up to 24 hours from the last turn, with per-peer and global rate limits.
+It assists with questions, campaign drafts and illustrative previews.
+Account-specific operations, payment, group configuration and approvals
+remain in the authenticated panel; no public sender inherits owner rights.
+Set MARKBOT_OFFICIAL_CHAT_ENABLED=false to disable the public handler.
+MARKBOT_CONTACT_PHONE can override the legal contact without changing
+the verified official socket allowlist.
 Pairing by phone uses Brazilian numbers (+55) validated at both boundaries.
 
 Advertiser chart series aggregate campaign creation and first recorded

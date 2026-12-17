@@ -17,6 +17,7 @@ import {CloudPairing} from "../cloud-pairing";
 import {cloudKey} from "../cloud-crypto";
 import {dashboardRevision,invalidateOnCommit,newDashboardRevision} from "../dashboard-cache";
 import {rpcRedis,rpcQueue,rpcAvatarQueue,rpcReady,rpcLock,serveRpcMessage} from "../cloud-rpc";
+import {OfficialAssistant,RedisOfficialConversations} from "../whatsapp-connector/official-assistant";
 
 const env=process.env,url=env.REDIS_URL;
 if(env.MARKBOT_MODE!=="cloud-sandbox"||env.MARKBOT_DB_MANAGED_SCHEMA!=="true"||!env.DATABASE_URL||!env.MARKBOT_DB_CA_PEM||!url||env.MARKBOT_LOCAL_QR==="true")throw Error("CLOUD_DAEMON_CONFIGURATION_REQUIRED");
@@ -43,6 +44,12 @@ const lease=new WorkerLease(url),selfChat=new SelfChat(market,connector),reads=n
 connector.onSelfMedia=undefined;connector.onSelfMediaBatch=undefined;
 const distributed=new DistributedAdmission(url);
 await distributed.connect();
+const officialAssistant=new OfficialAssistant(
+ new RedisOfficialConversations(redis,cloudKey(env.MARKBOT_CLOUD_KEY,"official-conversations")),
+ async peer=>{await distributed.take("official:peer:"+peer,0.15,4);await distributed.take("official:global",0.25,5);},
+ async owner=>!!(await all(db,"SELECT id FROM users WHERE id=$1 AND active=true AND role='ADMIN'",[owner])).length
+);
+connector.onOfficialMessage=input=>officialAssistant.receive(input);
 const app=buildApp(market,connector,lease,selfChat,reads,jobs,new RequestSecurity(true),distributed);
 const pairing=new CloudPairing(db,connector,r=>app.handle(r),(scope,rate,burst)=>distributed.take(scope,rate,burst));
 const handleRpc=async(request:Request)=>{

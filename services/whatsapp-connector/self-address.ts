@@ -25,3 +25,11 @@ export function allowSelfUpsert(type:string,text:unknown,requestId?:unknown):boo
   if(requestId!=null)return false;
   return type==='notify'||type==='append'&&typeof text==='string'&&/^\s*markbot\s*[!?]?\s*$/i.test(text);
 }
+// Only new, inbound, one-to-one messages. Never process history, groups,
+// broadcasts or messages sent by the connected account.
+export function officialInboundPeer(input:{fromMe?:boolean|null;id?:string|null;remoteJid?:string|null;remoteJidAlt?:string|null;timestamp:unknown},aliases:ReadonlySet<string>,now:number,type:string,requestId?:unknown){
+ if(type!=="notify"||requestId!=null||input.fromMe!==false||!input.id||isSelfAddress(aliases,input.remoteJid,input.remoteJidAlt))return null;
+ const ts=Number(input.timestamp)*1000;
+ if(!Number.isFinite(ts)||ts<=0||Math.abs(now-ts)>120000)return null;
+ return directAddress(input.remoteJid);
+}

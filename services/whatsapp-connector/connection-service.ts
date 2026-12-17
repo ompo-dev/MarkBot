@@ -9,11 +9,12 @@ import {labRich,nativeResponse,nativeRelayNodes,textFallback,nativeButtons,nativ
 import {formats,previewActions,type AdFormat} from "./ad-formats";
 import {demoVideo} from "./demo-video";
 import {MediaAlbumBuffer,type MediaItem} from "./media-album";
-import {directAddress,selfAddresses,isSelfAddress,isFreshSelfMessage,allowSelfUpsert} from "./self-address";
+import {directAddress,selfAddresses,isSelfAddress,isFreshSelfMessage,allowSelfUpsert,officialInboundPeer} from "./self-address";
 import {fetchGroupAvatar,type AvatarImage} from "./group-avatar";
 import {ownerPhoneMatches,ownWhatsAppLid,savedOwnerPhoneMatches} from "../owner-access";
 import {renderButtonPreview,type PreviewButton} from "./preview-image";
 import {BrazilPhone,verifiedBrazilPhone} from "../../packages/domain/brazil-phone";
+import {MARKBOT_OFFICIAL_PHONE} from "../../packages/domain/official-contact";
 type Status="IDLE"|"WAITING"|"CONNECTED"|"RECONNECTING"|"DISCONNECTED"|"FAILED"|"PAUSED";
 type Session={id:string;storeKey?:string;owner:string;status:Status;qr:string|null;code:string|null;error:string|null;expiresAt:number;socket?:WASocket;timer?:ReturnType<typeof setTimeout>;auth?:Awaited<ReturnType<SessionStore["auth"]>>;attempts:number;lastDisconnectCode?:number;lastDisconnectAt?:number;selected:Map<string,Destination>;groups:Map<string,Destination>;phone?:string;codeRequested:boolean;loadedAt?:number;lastIdentity?:string;resuming?:boolean;pairingRestart?:boolean};
 type Factory=(auth:AuthenticationState)=>WASocket|Promise<WASocket>;
@@ -57,6 +58,14 @@ export class ConnectionService {
  }
  onSelfCommand?: (actor:Actor,identity:string,eventId:string,command:string)=>Promise<void>;
  onSelfAI?: (actor:Actor,identity:string,eventId:string,command:string,quoted?:string)=>Promise<void>;
+ onOfficialMessage?: (input:{owner:Actor;peer:string;eventId:string;text:string;reply:(message:string|AnyMessageContent)=>Promise<string>})=>Promise<void>;
+ private officialSockets=new WeakSet<WASocket>();
+ private async officialSocket(s:Session,socket:WASocket,actor:Actor){
+  if(process.env.MARKBOT_OFFICIAL_CHAT_ENABLED==="false"||!this.current(s)||s.socket!==socket||s.status!=="CONNECTED")return false;
+  if(this.officialSockets.has(socket))return true;
+  try{if(await this.ownContactPhone(actor,s.id)!==MARKBOT_OFFICIAL_PHONE)return false;}catch{return false;}
+  this.officialSockets.add(socket);return true;
+ }
  onSelfMedia?: (actor:Actor,identity:string,eventId:string,kind:"IMAGE"|"VIDEO",load:()=>Promise<File>)=>Promise<void>;
  onSelfMediaBatch?: (actor:Actor,identity:string,items:MediaItem[])=>Promise<void>;
  onSelfReaction?: (actor:Actor,identity:string,eventId:string,target:string,reaction:string)=>Promise<void>;
@@ -270,6 +279,23 @@ export class ConnectionService {
    const identity=sessionIdentity();if(!identity)return;
    const aliases=selfAddresses(this.selfJid(s),socket.user?.lid,socket.user?.phoneNumber);
    for(const m of event.messages){
+     const peer=officialInboundPeer({...m.key,timestamp:m.messageTimestamp},aliases,Date.now(),event.type,event.requestId);
+     if(peer&&this.onOfficialMessage){
+       const text=m.message?.conversation??m.message?.extendedTextMessage?.text??m.message?.imageMessage?.caption??m.message?.videoMessage?.caption??nativeResponse(m.message??undefined);
+       const input=typeof text==="string"?text:m.message?.imageMessage||m.message?.videoMessage||m.message?.audioMessage?"[Mídia recebida]":null;
+       if(input&&m.key.id)void (async()=>{
+        if(!await this.officialSocket(s,socket,actor))return;
+        // The reply target is captured from this authenticated inbound event,
+        // never supplied by an LLM or an external request.
+        await this.onOfficialMessage?.({owner:actor,peer,eventId:m.key.id!,text:input,reply:async message=>{
+         requireThat(await this.officialSocket(s,socket,actor),"OFFICIAL_CHAT_NOT_CONNECTED");
+         const messageId=generateMessageIDV2(socket.user?.id);this.rememberOutgoing(messageId);
+         const sent=await socket.sendMessage(peer,typeof message==="string"?{text:message,linkPreview:null}:message,{messageId});
+         requireThat(sent?.key.id,"OFFICIAL_CHAT_SEND_UNCERTAIN");return sent.key.id;
+        }});
+       })().catch(()=>logger.warn({connectionId:s.id},"MarkBot official conversation failed"));
+       continue;
+     }
      if(!m.key.id||!isFreshSelfMessage({...m.key,timestamp:m.messageTimestamp},aliases,Date.now(),this.outgoing)){
        if(m.key.fromMe&&isSelfAddress(aliases,m.key.remoteJid,m.key.remoteJidAlt))logger.warn({connectionId:s.id,echo:!!m.key.id&&this.outgoing.has(m.key.id),fresh:Math.abs(Date.now()-Number(m.messageTimestamp)*1000)<=120000},"WhatsApp self-chat event filtered");
        continue;
