@@ -799,6 +799,25 @@ test("web ad creates one shared campaign and queues its preview for the consente
  expect((await call(base+"/"+created.id+"/approve",owner,{...approval,hash:"a".repeat(64)})).status).toBe(409);
  expect((await call(base+"/"+created.id+"/approve",owner,approval)).status).toBe(200);
  expect((await one(db,"SELECT state,identity_hash FROM ai_checkout_intents WHERE campaign_id=$1",[created.id]))).toEqual({state:"WAITING",identity_hash:identity});
+ const payPath=base+"/"+created.id;
+ expect((await call(payPath+"/checkout",other,{})).status).toBe(404);
+ expect((await call(payPath+"/pay-demo",other,{})).status).toBe(404);
+ expect((await call(payPath+"/pay-demo",owner,{amountCents:1})).status).toBe(400);
+ expect((await call(payPath+"/pay-demo",owner,{})).status).toBe(409);
+ const checkout=await call(payPath+"/checkout",owner,{},id());
+ expect(checkout.status).toBe(200);
+ const pix=await checkout.json() as any;
+ expect(pix).toMatchObject({status:"PENDING",amountCents:25000,simulation:true});
+ expect(pix.code).toStartWith("MARKBOT-TESTE-NAO-PAGAVEL:");
+ expect(pix.qr).toStartWith("data:image/png;base64,");
+ expect(await (await call(payPath+"/checkout",owner,{},id())).json()).toEqual(pix);
+ const payKey=id();
+ expect(await (await call(payPath+"/pay-demo",owner,{},payKey)).json()).toEqual({status:"PAID",simulation:true});
+ expect(await (await call(payPath+"/pay-demo",owner,{},payKey)).json()).toEqual({status:"PAID",simulation:true});
+ expect(await (await call(payPath+"/pay-demo",owner,{},id())).json()).toEqual({status:"PAID",simulation:true});
+ expect((await one(db,"SELECT count(*)::int AS n FROM payments WHERE campaign_id=$1",[created.id])).n).toBe(1);
+ expect((await one(db,"SELECT status,local_demo,unallocated_cents FROM payments WHERE campaign_id=$1",[created.id]))).toEqual({status:"PAID",local_demo:true,unallocated_cents:25000});
+ expect((await (await call(payPath)).json() as any).payment).toEqual({status:"PAID",simulation:true});
  const copy={presentation:"CTA",text:"Use o cupom",ctaLabel:"Copiar cupom",ctaCopyCode:"VERAO-20\n  AB"};
  for(const creative of [{...copy,link:"https://example.com"},{...copy,ctaCopyCode:" "},{...copy,presentation:"TEXT"},{...copy,ctaCopyCode:"x".repeat(2049)}]){
   expect((await call(base,owner,{...input,creative})).status).toBe(400);

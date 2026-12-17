@@ -383,6 +383,14 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
     })
     .post("/v1/advertiser/web-campaigns",async({request,body})=>command(request,body,a=>selfChat.webCampaigns.create(a,body)))
     .get("/v1/advertiser/web-campaigns/:id",async({request,params})=>selfChat.webCampaigns.status(await auth(request),sid.parse(params.id)))
+    .post("/v1/advertiser/web-campaigns/:id/checkout",async({request,params,body})=>{
+      z.object({}).strict().parse(body);
+      return command(request,body,a=>selfChat.webCampaigns.checkout(a,sid.parse(params.id)));
+    })
+    .post("/v1/advertiser/web-campaigns/:id/pay-demo",async({request,params,body})=>{
+      z.object({}).strict().parse(body);
+      return command(request,body,a=>selfChat.webCampaigns.payDemo(a,sid.parse(params.id)));
+    })
     .post("/v1/advertiser/web-campaigns/:id/approve",async({request,params,body})=>{
       const b=z.object({revisionId:sid,hash:z.string().regex(/^[a-f0-9]{64}$/)}).strict().parse(body);
       return command(request,b,a=>selfChat.webCampaigns.approve(a,sid.parse(params.id),b.revisionId,b.hash));

@@ -1,4 +1,5 @@
 import {z} from "zod";
+import QRCode from "qrcode";
 import {all,one} from "../../packages/db";
 import {CampaignInput,Creative,hours,requireThat,time,type Geo} from "../../packages/domain";
 import {brazilianState,isBrazil} from "../../packages/domain/brazil";
@@ -80,13 +81,23 @@ export class WebCampaigns {
       JOIN ai_advertiser_profiles p ON p.admin_id=o.user_id AND p.advertiser_id=c.advertiser_id
       LEFT JOIN self_chat_receipts r ON r.admin_id=o.user_id AND r.identity_hash=o.text AND r.event_id=o.id AND r.direction='OUT'
       WHERE c.id=$1 AND o.user_id=$2 AND o.kind=$3`,[cid,a.id,previewKind]);
-    requireThat(row,"NOT_FOUND",404);
+    if(!row){
+      // Campaigns initiated in WhatsApp can resume the same local checkout in web.
+      const existing=await one(this.market.db,`SELECT c.status,p.status AS payment_status,p.local_demo,p.expires_at
+        FROM ai_checkout_intents x JOIN campaigns c ON c.id=x.campaign_id
+        JOIN ai_advertiser_profiles a ON a.advertiser_id=c.advertiser_id AND a.admin_id=x.admin_id
+        JOIN payments p ON p.campaign_id=c.id
+        WHERE c.id=$1 AND x.admin_id=$2 AND x.upfront AND c.mode='SIMULATED' AND p.local_demo`,[cid,a.id]);
+      requireThat(existing,"NOT_FOUND",404);
+      return {whatsapp:"BOT",status:existing.status,revisionId:"",hash:"",payment:{status:existing.payment_status==="PENDING"&&time(existing.expires_at)<=this.market.now()?"EXPIRED":existing.payment_status,simulation:true}};
+    }
     let whatsapp="PENDING";
     if(row.state==="SENT")whatsapp="SENT";
     else if(row.state==="UNCERTAIN"||row.state==="CLAIMED"&&time(row.created_at)<this.market.now()-120000)whatsapp="UNCERTAIN";
     else if(time(row.scheduled_at)<=this.market.now()||row.status==="CANCELLED")whatsapp="EXPIRED";
     else if((await this.consent(a))?.identity_hash!==row.identity)whatsapp="CONSENT_REQUIRED";
-    return {whatsapp,status:row.status,revisionId:row.revision_id,hash:row.content_hash};
+    const payment=await one(this.market.db,"SELECT status,local_demo,expires_at FROM payments WHERE campaign_id=$1",[cid]);
+    return {whatsapp,status:row.status,revisionId:row.revision_id,hash:row.content_hash,payment:payment?{status:payment.status==="PENDING"&&time(payment.expires_at)<=this.market.now()?"EXPIRED":payment.status,simulation:!!payment.local_demo}:null};
   }
 
   async approve(a:Actor,cid:string,revisionId:string,digest:string){
@@ -103,6 +114,38 @@ export class WebCampaigns {
       requireThat(consent,"SELF_CHAT_DISABLED");
       await q.query("INSERT INTO ai_checkout_intents(campaign_id,admin_id,identity_hash,max_cents,upfront) VALUES($1,$2,$3,$4,true)",[cid,a.id,draft.identity,c.budget_cents]);
     });
+  }
+
+  private async checkoutOwner(a:Actor,cid:string){
+    this.market.role(a,"ADMIN");this.market.dev();
+    const row=await one(this.market.db,`SELECT x.*,c.advertiser_id,c.mode,c.status,c.scheduled_at
+      FROM ai_checkout_intents x JOIN campaigns c ON c.id=x.campaign_id
+      JOIN ai_advertiser_profiles p ON p.advertiser_id=c.advertiser_id AND p.admin_id=x.admin_id
+      WHERE x.campaign_id=$1 AND x.admin_id=$2 AND (EXISTS(SELECT 1 FROM outbox o JOIN creatives v ON v.id=o.id WHERE v.campaign_id=c.id AND o.user_id=$2 AND o.kind=$3)
+        OR EXISTS(SELECT 1 FROM payments p WHERE p.campaign_id=c.id AND p.upfront AND p.local_demo))`,[cid,a.id,previewKind]);
+    requireThat(row&&row.mode==="SIMULATED"&&row.upfront,"NOT_FOUND",404);
+    requireThat((await this.consent(a))?.identity_hash===row.identity_hash,"SELF_CHAT_DISABLED");
+    return row;
+  }
+  async checkout(a:Actor,cid:string){
+    const row=await this.checkoutOwner(a,cid);
+    let payment=await one(this.market.db,"SELECT * FROM payments WHERE campaign_id=$1",[cid]);
+    if(!payment){
+      await this.market.checkoutUpfront({id:row.advertiser_id,name:"Anunciante",role:"ADVERTISER"},cid,row.max_cents,true);
+      payment=await one(this.market.db,"SELECT * FROM payments WHERE campaign_id=$1",[cid]);
+    }
+    requireThat(payment&&payment.upfront&&payment.local_demo,"PAYMENT_NOT_AVAILABLE");
+    const expiresAt=new Date(payment.expires_at).toISOString();
+    const status=payment.status==="PENDING"&&(time(expiresAt)<=this.market.now()||time(row.scheduled_at)<=this.market.now()+hours(12)||["CANCELLED","EXPIRED","REFUNDED"].includes(row.status))?"EXPIRED":payment.status;
+    const code="MARKBOT-TESTE-NAO-PAGAVEL:"+payment.id;
+    return {status,amountCents:payment.amount_cents,expiresAt,code:status==="PENDING"?code:null,qr:status==="PENDING"?await QRCode.toDataURL(code,{width:256,margin:4}):null,simulation:true};
+  }
+  async payDemo(a:Actor,cid:string){
+    await this.checkoutOwner(a,cid);
+    const p=await one(this.market.db,"SELECT * FROM payments WHERE campaign_id=$1 AND upfront AND local_demo",[cid]);
+    requireThat(p,"PAYMENT_NOT_AVAILABLE");
+    const result=await this.market.payment({id:"system:local-demo",name:"Simulador local",role:"OPERATOR"},p.provider_ref,p.amount_cents,"demo:"+p.id,"LOCAL",true);
+    return {status:result.status,simulation:true};
   }
 
   async flush(a:Actor,identity:string){

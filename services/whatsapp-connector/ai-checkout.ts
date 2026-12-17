@@ -17,7 +17,7 @@ export class AiCheckout{
  private async allowed(a:Actor,i:string){return (typeof this.c.hasConnectedIdentity==="function"?this.c.hasConnectedIdentity(a,i):this.c.selfIdentity(a)===i)&&!!await one(this.m.db,"SELECT 1 FROM self_chat_consent s JOIN users u ON u.id=s.admin_id WHERE s.admin_id=$1 AND s.identity_hash=$2 AND s.enabled AND u.active AND u.role='ADMIN'",[a.id,i])}
  async deliver(a:Actor,i:string,cid:string,resend=false){
   this.m.dev();requireThat(await this.allowed(a,i),"AI_CONSENT_REVOKED");
-  const row=await one(this.m.db,"SELECT x.*,c.title,c.geo,c.scheduled_at,c.advertiser_id,c.mode,c.status FROM ai_checkout_intents x JOIN campaigns c ON c.id=x.campaign_id JOIN ai_advertiser_profiles p ON p.advertiser_id=c.advertiser_id AND p.admin_id=x.admin_id WHERE x.campaign_id=$1 AND x.admin_id=$2 AND x.identity_hash=$3",[cid,a.id,i]);
+  const row=await one(this.m.db,"SELECT x.*,c.title,c.geo,c.scheduled_at,c.advertiser_id,c.mode,c.status,EXISTS(SELECT 1 FROM outbox o JOIN creatives v ON v.id=o.id WHERE v.campaign_id=c.id AND o.kind='WEB_CAMPAIGN_PREVIEW') AS web_checkout FROM ai_checkout_intents x JOIN campaigns c ON c.id=x.campaign_id JOIN ai_advertiser_profiles p ON p.advertiser_id=c.advertiser_id AND p.admin_id=x.admin_id WHERE x.campaign_id=$1 AND x.admin_id=$2 AND x.identity_hash=$3",[cid,a.id,i]);
   requireThat(row&&row.mode==="SIMULATED","CHECKOUT_NOT_AUTHORIZED");
   const actor:Actor={id:row.advertiser_id,name:"Anunciante",role:"ADVERTISER"};
   let payment=await one(this.m.db,"SELECT * FROM payments WHERE campaign_id=$1",[cid]);
@@ -38,7 +38,7 @@ export class AiCheckout{
    requireThat(quote.priceCents<=row.max_cents,"BUDGET_EXCEEDED");}
    requireThat(await this.allowed(a,i),"AI_CONSENT_REVOKED");
    const lock=await this.m.db.query("UPDATE ai_checkout_intents SET state='CLAIMED' WHERE campaign_id=$1 AND state='WAITING' RETURNING campaign_id",[cid]);if(!lock.rows.length)return "Cobrança em processamento. Consulte status.";
-   try{const p=row.upfront?await this.m.checkoutUpfront(actor,cid,row.max_cents,!this.configured()):await this.m.checkout(actor,cid,quote!.hash);payment=await one(this.m.db,"SELECT * FROM payments WHERE id=$1",[p.id]);}catch(e){await this.m.db.query("UPDATE ai_checkout_intents SET state='UNCERTAIN' WHERE campaign_id=$1",[cid]);throw e}
+   try{const p=row.upfront?await this.m.checkoutUpfront(actor,cid,row.max_cents,row.web_checkout||!this.configured()):await this.m.checkout(actor,cid,quote!.hash);payment=await one(this.m.db,"SELECT * FROM payments WHERE id=$1",[p.id]);}catch(e){await this.m.db.query("UPDATE ai_checkout_intents SET state='UNCERTAIN' WHERE campaign_id=$1",[cid]);throw e}
   }else if(row.state==="SENT"&&!replay)return "O Pix de teste já foi enviado nesta conversa. Consulte status para acompanhar.";
   else if(row.state==="UNCERTAIN")return "Cobrança ou entrega incerta. Requer reconciliação pelo operador.";
   else if(row.state==="WAITING"){
@@ -71,7 +71,7 @@ export class AiCheckout{
   this.m.dev();requireThat(await this.allowed(a,i),"AI_CONSENT_REVOKED");
   const p=await one(this.m.db,"SELECT p.* FROM payments p JOIN ai_checkout_intents x ON x.campaign_id=p.campaign_id WHERE p.campaign_id=$1 AND x.admin_id=$2 AND x.identity_hash=$3 AND x.state='SENT' AND p.upfront AND p.local_demo",[cid,a.id,i]);
   requireThat(p&&p.status==="PENDING"&&time(p.expires_at)>this.m.now(),"PAYMENT_NOT_AVAILABLE");
-  const r=await this.m.payment({id:"system:local-demo",name:"Simulador local",role:"OPERATOR"},p.provider_ref,p.amount_cents,"demo:"+p.id);
+  const r=await this.m.payment({id:"system:local-demo",name:"Simulador local",role:"OPERATOR"},p.provider_ref,p.amount_cents,"demo:"+p.id,"LOCAL",true);
   return r.status==="PAID"?"Pagamento simulado confirmado. Distribuição em andamento.":"Simulação encerrada; devolução pendente.";
  }
  async flush(){

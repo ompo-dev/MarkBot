@@ -968,8 +968,10 @@ export class Market {
   }
   async checkoutUpfront(a:Actor,cid:string,amount:number,localDemo=false){
     this.dev();
-    return this.db.tx(async q=>{
+    return this.scoped("campaign:"+cid,async q=>{
       const c=await this.campaign(q,a,cid);
+      const existing=await one(q,"SELECT id,upfront,local_demo,amount_cents FROM payments WHERE campaign_id=$1",[cid]);
+      if(existing){requireThat(c.mode==="SIMULATED"&&existing.upfront&&existing.local_demo===localDemo&&existing.amount_cents===amount,"UPFRONT_NOT_AVAILABLE");return {id:existing.id};}
       requireThat(c.mode==="SIMULATED"&&["CREATIVE_APPROVED","NO_INVENTORY"].includes(c.status)&&c.approved_revision_id&&time(c.scheduled_at)>this.now()+hours(12)&&amount===c.budget_cents,"UPFRONT_NOT_AVAILABLE");
       const pay=id(),expiry=iso(this.now()+hours(.5));
       await q.query("INSERT INTO payments(id,campaign_id,provider_ref,amount_cents,status,expires_at,upfront,local_demo) VALUES($1,$2,$3,$4,'PENDING',$5,true,$6)",[pay,cid,"sandbox:"+pay,amount,expiry,localDemo]);
@@ -1078,6 +1080,7 @@ export class Market {
     amount: number,
     eventId: string,
     source: "LOCAL" | "ABACATEPAY_DEV" = "LOCAL",
+    demoOnly = false,
   ) {
     this.role(a, "OPERATOR");
     this.dev();
@@ -1089,6 +1092,10 @@ export class Market {
       ]);
       requireThat(p, "PAYMENT_NOT_FOUND", 404);
       requireThat(p.amount_cents === amount, "PAYMENT_AMOUNT_MISMATCH");
+      if(demoOnly){
+        const c=await one(q,"SELECT mode,status,scheduled_at FROM campaigns WHERE id=$1",[p.campaign_id]);
+        requireThat(source==="LOCAL"&&p.upfront&&p.local_demo&&c?.mode==="SIMULATED"&&(p.status==="PAID"||p.status==="PENDING"&&c.status==="WAIT_PAYMENT"&&time(p.expires_at)>this.now()&&time(c.scheduled_at)>this.now()+hours(12)),"PAYMENT_NOT_AVAILABLE");
+      }
       const provider = await one(
         q,
         "SELECT * FROM payment_provider_charges WHERE payment_id=$1",

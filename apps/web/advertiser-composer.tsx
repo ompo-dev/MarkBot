@@ -1,5 +1,5 @@
 import React,{useCallback,useEffect,useRef,useState} from "react";
-import {Plus,X} from "lucide-react";
+import {Plus,X,CheckCircle2,Copy} from "lucide-react";
 import type {Geo} from "../../packages/domain";
 import {brazilianStates} from "../../packages/domain/brazil";
 import type {Municipality,PostalAddress} from "../../services/brazilian-locations";
@@ -20,7 +20,8 @@ const mediaKind=(file:File)=>file.type.startsWith("video/")?"VIDEO" as const:"IM
 type CardInput={file:File|null;text:string;link:string;label:string};
 const emptyCard=():CardInput=>({file:null,text:"",link:"",label:""});
 type Saved={id:string;scheduledAt:string;preview:CreativePreview};
-type PreviewStatus={whatsapp:string;status:string;revisionId:string;hash:string};
+type PreviewStatus={whatsapp:string;status:string;revisionId:string;hash:string;payment?:{status:string;simulation:boolean}|null};
+type Checkout={status:string;amountCents:number;expiresAt:string;code:string|null;qr:string|null;simulation:boolean};
 type Price={centsPerThousand:number;estimatedCents:number};
 type Estimate={key:string;price?:Price;error?:string};
 type ActionOption={id:number;text:string};
@@ -151,9 +152,14 @@ function CampaignLocation({api,value,onChange,onLookup,busy}:{api:Api;value:Camp
 }
 
 export function WebCampaignStatus({api,id,initial=false,onApproved}:{api:Api;id:string;initial?:boolean;onApproved?:()=>void}){
-  const {value,error}=useDashboardQuery<PreviewStatus>(api,root+"/"+encodeURIComponent(id),6000);
+  const path=root+"/"+encodeURIComponent(id);
+  const {value,error,refresh}=useDashboardQuery<PreviewStatus>(api,path,6000);
   const [approved,setApproved]=useState(false),[busy,setBusy]=useState(false),[failure,setFailure]=useState("");
+  const [checkout,setCheckout]=useState<Checkout|null>(null),[copied,setCopied]=useState(false),[paid,setPaid]=useState(false),[loadingPayment,setLoadingPayment]=useState(false);
   const key=useRef<string|null>(null);
+  const payKey=useRef<string|null>(null),checkoutStarted=useRef(false),payLock=useRef(false);
+  const paymentStatus=paid?"PAID":value?.payment?.status??checkout?.status;
+  const ready=approved||!!value&&(["CREATIVE_APPROVED","NO_INVENTORY","WAIT_PAYMENT"].includes(value.status)||!!value.payment);
   const delivery=value?.whatsapp??(initial?"PENDING":null);
   const labels:Record<string,string>={
     PENDING:"A prévia está na fila do WhatsApp.",
@@ -161,7 +167,17 @@ export function WebCampaignStatus({api,id,initial=false,onApproved}:{api:Api;id:
     UNCERTAIN:"O WhatsApp não confirmou o envio da prévia. Confira seu chat.",
     EXPIRED:"O prazo para enviar a prévia terminou.",
     CONSENT_REQUIRED:"Autorize o chat com o número vinculado à campanha para receber a prévia.",
+    BOT:"Campanha criada pelo WhatsApp.",
   };
+  const loadCheckout=useCallback(async()=>{
+    if(checkoutStarted.current)return;
+    checkoutStarted.current=true;setLoadingPayment(true);setFailure("");
+    try{setCheckout(await dataStore(api).mutate(path+"/checkout","POST",{},crypto.randomUUID()));}
+    catch(e){setFailure(errorText(e));}finally{setLoadingPayment(false);}
+  },[api,path]);
+  useEffect(()=>{
+    if(ready&&!paid&&!checkout&&(!paymentStatus||paymentStatus==="PENDING")&&value?.payment?.simulation!==false)void loadCheckout();
+  },[ready,paid,checkout,paymentStatus,value?.payment?.simulation,loadCheckout]);
   async function approve(){
     if(busy||!value)return;
     setBusy(true);
@@ -173,14 +189,37 @@ export function WebCampaignStatus({api,id,initial=false,onApproved}:{api:Api;id:
       onApproved?.();
     }catch(e){setFailure(errorText(e));}finally{setBusy(false);}
   }
+  async function pay(){
+    if(payLock.current||!checkout||!checkout.simulation||paymentStatus!=="PENDING")return;
+    payLock.current=true;setBusy(true);setFailure("");payKey.current??=crypto.randomUUID();
+    try{
+      const result=await dataStore(api).mutate(path+"/pay-demo","POST",{},payKey.current);
+      if(result.status!=="PAID")throw Error("PAYMENT_NOT_AVAILABLE");
+      setPaid(true);setCheckout(null);onApproved?.();refresh();
+    }catch(e){setFailure(errorText(e));refresh();}finally{payLock.current=false;setBusy(false);}
+  }
   if(!delivery)return null;
   return <div className="mb-section">
     <Text as="p" aria-live="polite">{labels[delivery]}</Text>
     {initial&&error&&<ErrorMessage message={error}/>}
     <ErrorMessage message={failure}/>
-    {approved?<Text role="status">Criativo aprovado. O Pix de teste será enviado ao seu WhatsApp.</Text>:value?.status==="PREVIEW_READY"&&delivery!=="CONSENT_REQUIRED"&&delivery!=="EXPIRED"&&<div>
-      <Button type="button" variant="outline" disabled={busy} onClick={()=>void approve()}>{busy?"Aprovando…":"Aprovar e solicitar Pix de teste"}</Button>
+    {!ready&&value?.status==="PREVIEW_READY"&&delivery!=="CONSENT_REQUIRED"&&delivery!=="EXPIRED"&&<div>
+      <Button type="button" disabled={busy} onClick={()=>void approve()}>{busy?"Aprovando…":"Aprovar e continuar para pagamento"}</Button>
     </div>}
+    {ready&&<Card className="mb-pix-checkout mb-section">
+      <Heading size="md">Pagamento via Pix</Heading>
+      {paymentStatus==="PAID"||checkout?.status==="PAID"?<div className="mb-pix-success" role="status"><CheckCircle2 size={28}/><Heading size="sm">Pagamento aprovado</Heading><Text tone="muted">Campanha encaminhada para distribuição. Nenhum valor foi cobrado.</Text></div>
+      :paymentStatus==="EXPIRED"||checkout?.status==="EXPIRED"?<Text role="status">Código expirado. Crie uma nova campanha para continuar.</Text>
+      :value?.payment?.simulation===false?<Text>Esta cobrança não permite confirmação simulada. Consulte o WhatsApp.</Text>
+      :checkout&&checkout.status==="PENDING"&&checkout.qr&&checkout.code?<><div className="mb-pix-total"><Text tone="muted" variant="caption">Valor da campanha</Text><Heading size="lg">{money(checkout.amountCents)}</Heading></div>
+        <div className="whatsapp-link-qr"><div className="ui-qr-code" role="img" aria-label="QR Code Pix de demonstração"><img src={checkout.qr} width={196} height={196} alt="QR Code Pix de demonstração"/></div></div>
+        <Field label="Pix copia e cola"><input readOnly value={checkout.code} onFocus={e=>e.currentTarget.select()}/></Field>
+        <Button type="button" variant="outline" onClick={async()=>{try{await navigator.clipboard.writeText(checkout.code!);setCopied(true)}catch{setFailure("Selecione e copie o código manualmente.")}}}><Copy size={16}/>{copied?"Copiado!":"Copiar código Pix"}</Button>
+        <Text tone="muted" variant="caption">Válido até {new Date(checkout.expiresAt).toLocaleString("pt-BR",{timeZone:"America/Sao_Paulo"})}.</Text>
+        <Button type="button" disabled={busy} onClick={()=>void pay()}>{busy?"Confirmando…":"Pagar (fake)"}</Button>
+        <Text tone="muted" variant="caption">Experimente gratuitamente. Este QR Code não é pagável em bancos e a confirmação não movimenta dinheiro real.</Text>
+      </>:loadingPayment?<Text role="status">Gerando Pix…</Text>:<Button type="button" variant="outline" onClick={()=>{checkoutStarted.current=false;void loadCheckout()}}>Gerar Pix</Button>}
+    </Card>}
   </div>;
 }
 
