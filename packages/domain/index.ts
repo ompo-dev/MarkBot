@@ -62,6 +62,7 @@ export const Geo = z
   .strict();
 export type Geo = z.infer<typeof Geo>;
 export const Mode = z.enum(["SIMULATED", "ASSISTED"]);
+export const AdPresentation=z.enum(["TEXT","IMAGE","VIDEO","BUTTONS","LIST","CTA","CAROUSEL"]);
 export const Creative = z
   .object({
     text: z.string().trim().min(1).max(3000),
@@ -76,7 +77,7 @@ export const Creative = z
       .max(10)
       .default([]),
     format:z.enum(["STANDARD","CAROUSEL"]).optional(),
-    presentation:z.enum(["TEXT","IMAGE","VIDEO","BUTTONS","LIST","CTA","CAROUSEL"]).optional(),
+    presentation:AdPresentation.optional(),
     actions:z.array(z.string().trim().min(1).max(24)).max(10).optional(),
     cardTexts:z.array(z.string().trim().min(1).max(160)).max(10).optional(),
     cardLinks:z.array(z.url({protocol:/^https$/}).refine(s=>{const u=new URL(s);return !u.username&&!u.password},"INVALID_LINK")).min(2).max(5).optional(),
@@ -95,6 +96,10 @@ export const Creative = z
   .refine(x=>x.presentation!=="CAROUSEL"||x.format==="CAROUSEL","CAROUSEL_FORMAT_REQUIRED")
   .refine(x=>x.format!=="CAROUSEL"||x.media.length>=2&&x.media.length<=5&&x.media.every(m=>m.kind===x.media[0].kind)&&(!!x.link||!!x.cardLinks),"CAROUSEL_REQUIRES_MEDIA_AND_LINK");
 export type Creative = z.infer<typeof Creative>;
+type CreativeFormatInput={presentation?:string;format?:string;media?:{kind?:string}[];link?:string};
+export function adPresentation(creative:CreativeFormatInput){
+  return creative.presentation??(creative.format==="CAROUSEL"?"CAROUSEL":creative.media?.[0]?.kind??(creative.link?"CTA":"TEXT"));
+}
 export const Rules = z
   .object({
     categories: z.array(Category).min(1).max(categories.length),
@@ -106,6 +111,7 @@ export const Rules = z
     minNoticeHours: z.number().int().min(12).max(720).default(12),
     exclusive: z.boolean().default(false),
     formatRestriction: z.boolean().default(false),
+    formats:z.array(AdPresentation).min(1).max(AdPresentation.options.length).optional(),
     extraReview: z.boolean().default(false),
     autoApprove: z.boolean().default(false),
     dailyLimit: z.number().int().min(1).max(3).default(1),
@@ -116,10 +122,12 @@ export const Rules = z
     (v) =>
       v.startHour < v.endHour &&
       new Set(v.categories).size === v.categories.length &&
-      new Set(v.days).size === v.days.length,
+      new Set(v.days).size === v.days.length &&
+      (!v.formats||new Set(v.formats).size===v.formats.length),
     "Regras inválidas",
   );
 export type Rules = z.infer<typeof Rules>;
+export const GroupSettingsInput=z.object({category:Category,geo:Geo,rules:Rules,enabled:z.boolean(),version:z.number().int().positive().optional()}).strict();
 export const CampaignInput = z
   .object({
     title: z.string().trim().min(1).max(120),

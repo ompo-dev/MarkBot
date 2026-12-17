@@ -4,7 +4,7 @@ import {BrazilianLocations} from "../../services/brazilian-locations";
 import { z } from "zod";
 import { openDb, one, all } from "../../packages/db";
 import { Market, type Actor } from "../../packages/campaigns/market";
-import { DomainError, requireThat, hash, Category, Geo, Rules } from "../../packages/domain";
+import { DomainError, requireThat, hash, Category, Geo, Rules, GroupSettingsInput } from "../../packages/domain";
 import { Chat } from "../../packages/conversations/chat";
 import { upload, download, readOwnedMedia } from "../../packages/campaigns/media";
 import { MetaDM, metaConfig } from "../../services/whatsapp-dm/meta";
@@ -292,6 +292,10 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
     .post("/v1/connector/whatsapp/groups/:id/test", async ({request,params,body}) => {const b=z.object({requestId:sid,consent:z.literal(true)}).strict().parse(body);return command(request,b,a=>publicationLab.send(a,sid.parse(params.id),b.requestId,b.consent))})
     .post("/v1/connector/whatsapp/channels/discover", async ({request,body}) => command(request,body,a=>connector.discoverChannel(a,z.object({invite:z.string().regex(/^[a-zA-Z0-9_-]{8,100}$/)}).strict().parse(body).invite)))
     .post("/v1/connector/whatsapp/groups/:id", async ({request,params}) => command(request,null,a=>connector.select(a,sid.parse(params.id))))
+    .put("/v1/connector/whatsapp/groups/:id/settings", async ({request,params,body}) => {
+      const key=sid.parse(params.id),settings=GroupSettingsInput.parse(body);
+      return command(request,settings,async a=>m.saveConnectorGroup(a,key,await connector.selectVerified(a,key),settings));
+    })
     .post("/v1/connector/whatsapp/groups/:id/inventory", async ({request,params,body}) => command(request,body,async a=>{
       const g=await connector.selectedDestination(a,sid.parse(params.id));
       const b=z.object({category:Category,geo:Geo,rules:Rules}).strict().parse(body);
@@ -577,6 +581,8 @@ export function buildApp(m: Market, connector = new ConnectionService(undefined,
       };
       return compact?adminDashboardPage(overview,q):overview;
     })
+    .get("/v1/admin/destinations/:id/settings",({request,params})=>
+      authorizedRead(request,(model,a)=>model.groupSettings(a,sid.parse(params.id))))
     .get("/v1/admin/destinations/:id/dashboard",async({request,params})=>{
       const a=await overviewActor(request),did=sid.parse(params.id);
       return query(async model=>{await model.destination(model.db,a,did);const rows=await model.proposals(a,did);return {pendingProposals:rows.filter(p=>p.status==="OFFERED"),pastProposals:rows.filter(p=>p.status!=="OFFERED")};});

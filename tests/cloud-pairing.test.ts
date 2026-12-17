@@ -27,7 +27,13 @@ test("cloud pairing grants no private access before QR approval and restores an 
  await db.query("CREATE TABLE cloud_connector_sessions(owner_id text NOT NULL REFERENCES users(id),connection_id text NOT NULL,sealed text NOT NULL,updated_at timestamptz DEFAULT now(),resume_enabled boolean NOT NULL DEFAULT true,PRIMARY KEY(owner_id,connection_id))");
  const key=randomBytes(32),storage=new PostgresSessionStorage(db,key),market=new Market(db);
  let events=new EventEmitter();
- const factory=()=>{events=new EventEmitter();return {ev:events,user:{id:"15550100000@s.whatsapp.net"},end(){},async logout(){}} as unknown as WASocket;};
+ const factory=()=>{events=new EventEmitter();return {
+  ev:events,user:{id:"777:4@lid"},end(){},async logout(){},
+  signalRepository:{lidMapping:{
+   getPNForLID:async(lid:string)=>lid==="777@lid"?"15550100000@s.whatsapp.net":null,
+   getLIDForPN:async()=>null,
+  }},
+ } as unknown as WASocket;};
  const create=()=>new ConnectionService(new SessionStore("unused",new PostgresSessionStorage(db,key)),factory,()=>true,new DestinationStore(db));
  let connector=create();
  const pairing=()=>{const app=buildApp(market,connector);return new CloudPairing(db,connector,r=>app.handle(r),async()=>{});};

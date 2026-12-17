@@ -499,6 +499,58 @@ test("IAP and contribution floor", () => {
   expect(quote(1000, geo, 9000, 0).admin).toBe(13500);
   expect(geoMatches(geo, { ...geo, city: "Canoas" })).toBe(false);
 });
+test("web group configuration is scoped, versioned and filters format eligibility",async()=>{
+ const admin=await m.createUser("Group settings admin","ADMIN"),other=await m.createUser("Other settings admin","ADMIN");
+ const advertiser=await m.createUser("Group settings advertiser","ADVERTISER");
+ const group={id:id()+"@g.us",name:"Grupo configurado na web",members:1000,kind:"GROUP" as const};
+ const identity=hash("test-wa-identity"),key=destinationKey(admin.id,identity,group.id);
+ const store=new DestinationStore(db);
+ const connector={async selectVerified(actor:{id:string},selected:string){
+  expect(selected).toBe(key);
+  if(actor.id===admin.id)await store.select(admin.id,identity,key,group);
+  return group;
+ }} as unknown as ConnectionService;
+ const app=buildApp(m,connector,undefined,undefined,new ReadSide(db,""));
+ const groupPath="/v1/connector/whatsapp/groups/"+key+"/settings";
+ const locale={state:"RS",city:"Cidade de configuração "+id()};
+ const settings={category:"FOOD",geo:locale,enabled:true,rules:{...rules,formats:["CTA"],minPayoutCents:900}};
+ const request=(path:string,token:string|undefined,body?:unknown)=>app.handle(new Request("http://localhost"+path,{
+  method:body===undefined?"GET":"PUT",
+  headers:{...(token?{Authorization:"Bearer "+token}:{}),...(body===undefined?{}:{"Content-Type":"application/json"})},
+  body:body===undefined?undefined:JSON.stringify(body),
+ }));
+ expect((await request(groupPath,undefined,settings)).status).toBe(401);
+ expect((await request(groupPath,other.token,settings)).status).toBe(403);
+ const created=await request(groupPath,admin.token,settings);
+ expect(created.status).toBe(200);
+ const {id:did}=await created.json() as {id:string};
+ const configPath="/v1/admin/destinations/"+did+"/settings";
+ expect(await (await request(configPath,admin.token)).json()).toMatchObject({state:"ACTIVE",version:1,rules:{formats:["CTA"],minPayoutCents:900}});
+ expect((await request(configPath,other.token)).status).toBe(404);
+ const slot={category:"FOOD",geo:locale,scheduledAt:new Date(now+hours(48)).toISOString(),desiredAudience:1000};
+ expect(await m.estimateInventory({...slot,creative:{presentation:"TEXT"}})).toMatchObject({count:0,coverage:0});
+ expect(await m.estimateInventory({...slot,creative:{presentation:"CTA"}})).toMatchObject({count:1,coverage:1000});
+ async function campaign(creative:{text:string;presentation:"TEXT"|"CTA";link?:string}){
+  const c=await m.createCampaign(advertiser,{...slot,title:"Anúncio de teste",budgetCents:60000,mode:"SIMULATED"});
+  const r=await m.addCreative(advertiser,c.id,creative);
+  await m.approveCreative(advertiser,c.id,r.id,r.hash);
+  return c;
+ }
+ const text=await campaign({text:"Somente texto",presentation:"TEXT"});
+ expect((await m.match(advertiser,text.id)).offers).toBe(0);
+ const cta=await campaign({text:"Oferta com link",presentation:"CTA",link:"https://example.com"});
+ expect((await m.match(advertiser,cta.id)).offers).toBe(1);
+ const proposal=(await m.proposals(admin)).find(p=>p.campaign_id===cta.id)!;
+ const notification=(await m.notifications(admin)).find(n=>n.proposal_id===proposal.id)!;
+ await m.ack(admin,notification.id);
+ const edit={...settings,version:1,rules:{...settings.rules,formats:["TEXT"]}};
+ expect((await request(groupPath,admin.token,edit)).status).toBe(200);
+ expect((await request(groupPath,admin.token,edit)).status).toBe(409);
+ await expect(m.decide(admin,proposal.id,"APPROVE")).rejects.toThrow("DESTINATION_UNAVAILABLE");
+ expect((await request(groupPath,admin.token,{...edit,version:2,enabled:false})).status).toBe(200);
+ expect(await (await request(configPath,admin.token)).json()).toMatchObject({state:"PAUSED",enabled:false,version:3});
+ expect(await m.estimateInventory({...slot,creative:{presentation:"TEXT"}})).toMatchObject({count:0,coverage:0});
+});
 test("declined inventory reconciles, rematch does not duplicate, and cancellation is persisted",async()=>{
   const f=await setup();
   expect((await m.match(f.adv,f.c.id)).offers).toBe(1);

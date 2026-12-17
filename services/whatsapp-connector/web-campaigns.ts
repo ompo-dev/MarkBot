@@ -37,7 +37,7 @@ export class WebCampaigns {
     requireThat(at===undefined||at>now+hours(12),"BOOKING_CUTOFF");
     const geo=brazilianCampaignGeo(x.geo);
     const config=await this.market.pricingConfig(this.market.db);
-    const creative={presentation:x.presentation,media:x.hasMedia?[true]:[]};
+    const creative={presentation:x.presentation,media:x.hasMedia?[{kind:x.presentation}]:[]};
     const estimate=(members:number,scarcity=0)=>config.version===2
       ? quoteV2(members,1000,0,pricingFactors(geo,at,now,creative,scarcity,1),config.parameters)
       : quote(members,geo,1000,0);

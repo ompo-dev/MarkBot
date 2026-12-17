@@ -8,6 +8,8 @@ import {
   CampaignInput,
   DestinationInput,
   Creative,
+  GroupSettingsInput,
+  adPresentation,
   Rules,
   geoMatches,
   geoInventoryKeys,
@@ -174,11 +176,11 @@ export class Market {
       [did, iso(at)],
     );
   }
-  async createConnection(a: Actor) {
+  async createConnection(a: Actor,q:Query=this.db) {
     this.role(a, "ADMIN");
     this.dev();
     const cid = id();
-    await this.db.query(
+    await q.query(
       "INSERT INTO connections(id,admin_id,identity_ref,state,heartbeat_at) VALUES($1,$2,$3,$4,$5)",
       [cid, a.id, "demo:" + cid, "SIMULATED", iso(this.now())],
     );
@@ -221,11 +223,13 @@ export class Market {
     this.role(a, "ADMIN");
     this.dev();
     const x = DestinationInput.parse(input);
+    return this.scoped("external-destination:"+x.externalId,q=>this.createDestinationRecord(q,a,x));
+  }
+  private async createDestinationRecord(q:Query,a:Actor,x:ReturnType<typeof DestinationInput.parse>){
     requireThat(
       x.rules.categories.includes(x.category),
       "CATEGORY_NOT_ALLOWED",
     );
-    return this.scoped("external-destination:"+x.externalId,async (q) => {
     if (x.mode === "SIMULATED") {
       const c = await one(
         q,
@@ -234,43 +238,87 @@ export class Market {
       );
       requireThat(c, "CONNECTION_REQUIRED");
     } else requireThat(!x.connectionId, "ASSISTED_WITH_CONNECTION");
-      requireThat(
-        !(await one(q, "SELECT id FROM destinations WHERE external_id=$1", [
-          x.externalId,
-        ])),
-        "DUPLICATE_DESTINATION",
-      );
-      const did = id(),
-        r = openness(x.rules);
-      await q.query(
-        "INSERT INTO destinations(id,admin_id,external_id,name,geo,category,members,mode,connection_id,kind,geo_match) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
-        [
-          did,
-          a.id,
-          x.externalId,
-          x.name,
-          JSON.stringify(x.geo),
-          x.category,
-          x.members,
-          x.mode,
-          x.connectionId ?? null,
-          x.kind??"GROUP",
-          JSON.stringify(geoSearchKey(x.geo)),
-        ],
-      );
-      await q.query(
-        "INSERT INTO destination_rules(id,destination_id,version,rules,iap,share_bps,effective_at) VALUES($1,$2,1,$3,$4,$5,$6)",
-        [
-          id(),
-          did,
-          JSON.stringify(x.rules),
-          r.iap,
-          r.shareBps,
-          iso(this.now()),
-        ],
-      );
-      await this.event(q, a.id, "DESTINATION_CREATED", did);
-      return { id: did, state: "PENDING", ...r };
+    requireThat(
+      !(await one(q, "SELECT id FROM destinations WHERE external_id=$1", [
+        x.externalId,
+      ])),
+      "DUPLICATE_DESTINATION",
+    );
+    const did = id(),
+      r = openness(x.rules);
+    await q.query(
+      "INSERT INTO destinations(id,admin_id,external_id,name,geo,category,members,mode,connection_id,kind,geo_match) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+      [
+        did,
+        a.id,
+        x.externalId,
+        x.name,
+        JSON.stringify(x.geo),
+        x.category,
+        x.members,
+        x.mode,
+        x.connectionId ?? null,
+        x.kind??"GROUP",
+        JSON.stringify(geoSearchKey(x.geo)),
+      ],
+    );
+    await q.query(
+      "INSERT INTO destination_rules(id,destination_id,version,rules,iap,share_bps,effective_at) VALUES($1,$2,1,$3,$4,$5,$6)",
+      [
+        id(),
+        did,
+        JSON.stringify(x.rules),
+        r.iap,
+        r.shareBps,
+        iso(this.now()),
+      ],
+    );
+    await this.event(q, a.id, "DESTINATION_CREATED", did);
+    return { id: did, state: "PENDING", ...r };
+  }
+
+  async groupSettings(a:Actor,did:string){
+    const d=await this.destination(this.db,a,did);
+    const current=await one(this.db,"SELECT version,rules,share_bps FROM destination_rules WHERE destination_id=$1 ORDER BY version DESC LIMIT 1",[did]);
+    requireThat(current,"GROUP_SETTINGS_UNAVAILABLE",404);
+    return {id:did,category:d.category,geo:d.geo,rules:current.rules,enabled:d.state==="ACTIVE",version:current.version,shareBps:current.share_bps,state:d.state};
+  }
+  async saveConnectorGroup(a:Actor,key:string,g:{id:string;name:string;members:number;kind:string},input:unknown){
+    this.role(a,"ADMIN");this.dev();
+    const settings=GroupSettingsInput.parse(input),externalId="wa-sandbox:"+hash(g.id);
+    requireThat(settings.rules.categories.includes(settings.category),"CATEGORY_NOT_ALLOWED");
+    requireThat(Number.isInteger(g.members)&&g.members>=1&&g.members<=100000&&g.kind!=="COMMUNITY","DESTINATION_UNAVAILABLE");
+    return this.scoped("external-destination:"+externalId,async q=>{
+      requireThat(await one(q,"SELECT 1 FROM connector_destinations WHERE admin_id=$1 AND destination_key=$2 AND external_id=$3 FOR SHARE",[a.id,key,g.id]),"DESTINATION_NOT_SELECTED",403);
+      const existing=await one(q,"SELECT id,admin_id FROM destinations WHERE external_id=$1",[externalId]);
+      let did:string;
+      let version=1;
+      const r=openness(settings.rules),state=settings.enabled?"ACTIVE":"PAUSED";
+      if(existing){
+        requireThat(existing.admin_id===a.id,"DUPLICATE_DESTINATION");
+        await q.lockScopes?.(["destination:"+existing.id]);
+        const d=await this.destination(q,a,existing.id);
+        requireThat(d.mode==="SIMULATED"&&d.state!=="REVOKED","GROUP_NOT_AVAILABLE");
+        requireThat(await one(q,"SELECT 1 FROM connections WHERE id=$1 AND admin_id=$2 AND state='SIMULATED' FOR SHARE",[d.connection_id,a.id]),"GROUP_NOT_AVAILABLE");
+        const last=await one(q,"SELECT version FROM destination_rules WHERE destination_id=$1 ORDER BY version DESC LIMIT 1",[d.id]);
+        requireThat(last&&last.version===settings.version,"GROUP_SETTINGS_CHANGED");
+        version=last.version+1;
+        did=d.id;
+        await q.query("INSERT INTO destination_rules(id,destination_id,version,rules,iap,share_bps,effective_at) VALUES($1,$2,$3,$4,$5,$6,$7)",[id(),did,version,JSON.stringify(settings.rules),r.iap,r.shareBps,iso(this.now())]);
+      }else{
+        requireThat(settings.version===undefined,"GROUP_SETTINGS_CHANGED");
+        const {id:connectionId}=await this.createConnection(a,q);
+        const created=await this.createDestinationRecord(q,a,DestinationInput.parse({
+          externalId,name:g.name.slice(0,120),kind:g.kind,members:g.members,mode:"SIMULATED",connectionId,
+          category:settings.category,geo:settings.geo,rules:settings.rules,
+        }));
+        did=created.id;
+      }
+      await q.query(`UPDATE destinations SET consent_revision=consent_revision+CASE WHEN state<>$2 OR geo<>$3::jsonb OR category<>$4 THEN 1 ELSE 0 END,
+        state=$2,geo=$3,category=$4,geo_match=$5,members=$6,verified_at=$7,authorized_at=COALESCE(authorized_at,$7)
+        WHERE id=$1`,[did,state,JSON.stringify(settings.geo),settings.category,JSON.stringify(geoSearchKey(settings.geo)),g.members,iso(this.now())]);
+      await this.event(q,a.id,settings.enabled?"GROUP_CONFIGURED":"DESTINATION_PAUSED",did);
+      return {id:did,state,version,shareBps:r.shareBps};
     });
   }
   async verifyDestination(a: Actor, did: string) {
@@ -320,12 +368,13 @@ export class Market {
       return { ...r, effectiveAt: at };
     });
   }
-  async configureGroup(a:Actor,did:string,category:string,geo:unknown,input:unknown){
-    const x=Rules.parse(input),g=DestinationInput.shape.geo.parse(geo),cat=DestinationInput.shape.category.parse(category);
-    requireThat(x.categories.includes(cat),"CATEGORY_NOT_ALLOWED");
-    return this.db.tx(async q=>{
+  async configureGroup(a:Actor,did:string,category:string,geo:unknown,input:Partial<RuleSet>){
+    const g=DestinationInput.shape.geo.parse(geo),cat=DestinationInput.shape.category.parse(category);
+    return this.scoped("destination:"+did,async q=>{
       const d=await this.destination(q,a,did);requireThat(d.mode==="SIMULATED"&&d.state!=="REVOKED","GROUP_NOT_AVAILABLE");
-      const last=await one(q,"SELECT version FROM destination_rules WHERE destination_id=$1 ORDER BY version DESC LIMIT 1",[did]),r=openness(x);
+      const last=await one(q,"SELECT version,rules FROM destination_rules WHERE destination_id=$1 ORDER BY version DESC LIMIT 1",[did]);
+      const x=Rules.parse({...last.rules,...input}),r=openness(x);
+      requireThat(x.categories.includes(cat),"CATEGORY_NOT_ALLOWED");
       await q.query("UPDATE destinations SET category=$2,geo=$3,consent_revision=consent_revision+1,geo_match=$4 WHERE id=$1",[did,cat,JSON.stringify(g),JSON.stringify(geoSearchKey(g))]);
       await q.query("INSERT INTO destination_rules(id,destination_id,version,rules,iap,share_bps,effective_at) VALUES($1,$2,$3,$4,$5,$6,$7)",[id(),did,last.version+1,JSON.stringify(x),r.iap,r.shareBps,iso(this.now())]);
       await this.event(q,a.id,"GROUP_CONFIGURED",did);
@@ -533,9 +582,11 @@ export class Market {
       return { status: "CREATIVE_APPROVED" };
     });
   }
-  private eligibleRules(c:Row,d:Row,r:Row,now:number){
-    const at=time(c.scheduled_at),rules=r.rules as RuleSet;
-    return d.state==="ACTIVE"&&d.mode===c.mode&&!!d.verified_at&&!!d.authorized_at&&rules.categories.includes(c.category)&&geoMatches(c.geo,d.geo)&&localWindow(new Date(at),rules)&&at-now>=hours(rules.minNoticeHours);
+  private eligibleRules(c:Row,d:Row,r:Row,now:number,creative?:Parameters<typeof adPresentation>[0]){
+    const at=time(c.scheduled_at),rules=r.rules as RuleSet,format=creative&&adPresentation(creative);
+    return d.state==="ACTIVE"&&d.mode===c.mode&&!!d.verified_at&&!!d.authorized_at&&rules.categories.includes(c.category)&&
+      (!format||!rules.formats||rules.formats.some(allowed=>allowed===format))&&
+      geoMatches(c.geo,d.geo)&&localWindow(new Date(at),rules)&&at-now>=hours(rules.minNoticeHours);
   }
   private eligibleSlots(at:number,rules:RuleSet,reserved:Row[]){
     let daily=0,weekly=0;
@@ -544,7 +595,7 @@ export class Market {
       const t=time(p.slot_at),distance=Math.abs(t-at);
       if(distance<hours(rules.gapHours))return false;
       if(distance<hours(168)&&++weekly>=rules.weeklyLimit)return false;
-      if(localDay.format(t)===day&&++daily>=rules.dailyLimit)return false;
+      if(localDay.format(t)===day&&(rules.exclusive||++daily>=rules.dailyLimit))return false;
     }
     return true;
   }
@@ -574,21 +625,21 @@ export class Market {
     const [geo,geoAlternate]=geoInventoryKeys(c.geo);
     return all(q,"SELECT d.*,r.id AS rule_id,r.rules AS rule_json,r.share_bps AS rule_share FROM destinations d JOIN LATERAL (SELECT id,rules,share_bps FROM destination_rules WHERE destination_id=d.id AND effective_at<=$4 ORDER BY version DESC LIMIT 1) r ON true WHERE d.state='ACTIVE' AND d.mode=$1 AND d.verified_at IS NOT NULL AND d.authorized_at IS NOT NULL AND ($2::text IS NULL OR d.id=$2) AND (geo_match IS NULL OR geo_match @> $3::jsonb OR geo_match @> $7::jsonb) AND ($5::text[] IS NULL OR d.id=ANY($5::text[])) AND (d.mode<>'SIMULATED' OR EXISTS(SELECT 1 FROM connections k WHERE k.id=d.connection_id AND k.admin_id=d.admin_id AND k.state='SIMULATED')) AND (r.rules->'categories') @> $6::jsonb",[c.mode,c.target_destination_id??null,JSON.stringify(geo),iso(now),ids??null,JSON.stringify([c.category]),JSON.stringify(geoAlternate)]);
   }
-  private async eligibleInventory(q:Query,c:Row,inventory:Row[],now:number,existing?:Set<string>){
+  private async eligibleInventory(q:Query,c:Row,inventory:Row[],now:number,existing?:Set<string>,creative?:Parameters<typeof adPresentation>[0]){
     const at=time(c.scheduled_at);
-    const candidates=inventory.filter(d=>!existing?.has(d.id+":"+at)).map(d=>({d,r:{id:d.rule_id,rules:d.rule_json,share_bps:d.rule_share}})).filter(({d,r})=>this.eligibleRules(c,d,r,now));
+    const candidates=inventory.filter(d=>!existing?.has(d.id+":"+at)).map(d=>({d,r:{id:d.rule_id,rules:d.rule_json,share_bps:d.rule_share}})).filter(({d,r})=>this.eligibleRules(c,d,r,now,creative));
     if(!candidates.length)return [];
     const reserved=await all(q,"SELECT destination_id,slot_at FROM proposals WHERE destination_id=ANY($1::text[]) AND status IN ('HELD','PAYMENT_LOCK','BOOKED','DISPATCHING','ASSISTED_PENDING','PUBLISHED','UNCERTAIN','SETTLED','DISPUTED') AND slot_at BETWEEN $2 AND $3 UNION ALL SELECT destination_id,slot_at FROM proposals WHERE destination_id=ANY($1::text[]) AND status='OFFERED' AND campaign_id=$4 AND expires_at>$5 AND slot_at BETWEEN $2 AND $3",[candidates.map(x=>x.d.id),iso(at-hours(168)),iso(at+hours(168)),c.id??"",iso(now)]);
     const byDest=new Map<string,Row[]>();
     for(const p of reserved){let list=byDest.get(p.destination_id);if(!list)byDest.set(p.destination_id,list=[]);list.push(p);}
     return candidates.filter(({d,r})=>this.eligibleSlots(at,r.rules,byDest.get(d.id)??[]));
   }
-  async estimateInventory(input:{category:string;geo:Record<string,string>;scheduledAt:string;desiredAudience?:number;budgetCents?:number;targetId?:string|null;creative?:{presentation?:string;format?:string;media?:unknown[]}}){
+  async estimateInventory(input:{category:string;geo:Record<string,string>;scheduledAt:string;desiredAudience?:number;budgetCents?:number;targetId?:string|null;creative?:Parameters<typeof adPresentation>[0]}){
     const at=time(input.scheduledAt);
     if(!Number.isFinite(at)||at-this.now()<=hours(12))return {cost:0,coverage:0,count:0};
     const c={category:input.category,geo:input.geo,scheduled_at:input.scheduledAt,mode:"SIMULATED",target_destination_id:input.targetId??null};
     const config=await this.pricingConfig(this.db);
-    const now=this.now(),candidates=await this.eligibleInventory(this.db,c,await this.candidateInventory(this.db,c,now),now);
+    const now=this.now(),candidates=await this.eligibleInventory(this.db,c,await this.candidateInventory(this.db,c,now),now,undefined,input.creative);
     const available=candidates.reduce((n,x)=>n+x.d.members,0);
     const demand=await observedDemand(this.db,c,available,input.desiredAudience??available,this.now());
     const scarcity=demand.scarcity;
@@ -640,7 +691,7 @@ export class Market {
       for(const occurrence of slots){
       const slotAt=occurrence.slot_at,at=time(slotAt),slotCampaign={...c,scheduled_at:slotAt};
       const slotBudget=Number(occurrence.budget_cents);
-      const candidates=await this.eligibleInventory(q,slotCampaign,inventory,now,existing);
+      const candidates=await this.eligibleInventory(q,slotCampaign,inventory,now,existing,rev.content);
       if(!candidates.length)continue;
       const available=candidates.reduce((n,x)=>n+x.d.members,0);
       const demand=await observedDemand(q,slotCampaign,available,c.desired_audience,now);
@@ -685,7 +736,7 @@ export class Market {
             config.version,JSON.stringify({members:d.members,category:c.category,geo:c.geo,slotAt,minimumPayoutCents:r.rules.minPayoutCents,parameters:config.parameters,...price,demand}),occurrence.id,id(),iso(now),id(),a.id,pid+":MATCHED:OFFERED",
           ],
         );
-        if(r.rules.autoApprove===true&&prepaid){
+        if(r.rules.autoApprove===true&&!r.rules.extraReview&&prepaid){
           await q.query("UPDATE proposals SET status='HELD',decision_at=$2,hold_until=$3 WHERE id=$1",[pid,iso(now),iso(at-hours(4))]);
           await this.proposalEvent(q,pid,"OFFERED","HELD",d.admin_id,"AUTO_APPROVAL");
           await this.event(q,d.admin_id,"AUTO_APPROVED_BY_GROUP_RULES",pid);
@@ -834,6 +885,11 @@ export class Market {
         const r = await one(q, "SELECT * FROM destination_rules WHERE id=$1", [
           p.rules_id,
         ]);
+        const current=await this.rule(q,d.id);
+        if(current?.rules.formats){
+          const creative=await one(q,"SELECT content FROM creatives WHERE id=$1",[p.revision_id]);
+          requireThat(creative&&current.rules.formats.includes(adPresentation(creative.content)),"DESTINATION_UNAVAILABLE");
+        }
         requireThat(
           d.consent_revision === p.consent_revision &&
             (await this.eligible(q, {...c,scheduled_at:p.slot_at}, d, r,p.id)),

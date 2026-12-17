@@ -1,5 +1,6 @@
 import {
   categories,
+  AdPresentation,
   geoKeys,
   type Geo,
   type Rules,
@@ -16,7 +17,7 @@ export function openness(r: Rules) {
     100 -
       (r.exclusive ? 30 : 0) -
       (r.minNoticeHours > 72 ? 20 : 0) -
-      (r.formatRestriction ? 15 : 0) -
+      (r.formatRestriction||r.formats&&r.formats.length<AdPresentation.options.length ? 15 : 0) -
       (r.extraReview ? 20 : 0),
   );
   const iap = Math.round(0.25 * C + 0.2 * D + 0.2 * H + 0.2 * Q + 0.15 * E);

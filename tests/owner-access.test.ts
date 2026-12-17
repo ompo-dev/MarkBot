@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {isOwner,ownerPhoneMatches} from '../services/owner-access';
+import {isOwner,ownerPhoneMatches,savedOwnerPhoneMatches} from '../services/owner-access';
 import {advertiserSeries} from '../services/advertiser-series';
 import {completeLedgerDays} from '../services/financial-series';
 test('owner capability belongs only to the configured administrator',()=>{
@@ -21,6 +21,14 @@ test('owner phone authorization matches verified PN, not LID or pairing input',(
  expect(ownerPhoneMatches(phone,{id:'15550100001@s.whatsapp.net'})).toBe(false);
  expect(ownerPhoneMatches(undefined,{id:phone+'@s.whatsapp.net'})).toBe(false);
  expect(ownerPhoneMatches(phone,null)).toBe(false);
+});
+test('owner access can restore the server-saved association for the paired WhatsApp LID',()=>{
+ const phone='15550100000';
+ const keys={'lid-mapping:777_reverse':phone};
+ expect(savedOwnerPhoneMatches(phone,{id:'777:12@lid'},keys)).toBe(true);
+ expect(savedOwnerPhoneMatches(phone,{id:'778@lid'},keys)).toBe(false);
+ expect(savedOwnerPhoneMatches(phone,{id:phone+'@lid'},{})).toBe(false);
+ expect(savedOwnerPhoneMatches(phone,{id:'777@g.us'},keys)).toBe(false);
 });
 test('advertiser charts preserve measured daily totals and never invent real views',()=>{
  const series=advertiserSeries([{day:'2026-12-03',value:2}],[{day:'2026-12-03',count:4,reach:1000}],null,new Date('2026-12-05T01:00:00Z'));

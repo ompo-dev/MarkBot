@@ -40,8 +40,16 @@ export function createDataStore(api:Api){
   try{await task;}finally{if(pending.get(path)?.promise===task)pending.delete(path);}
  }
  const invalidate=(clear=false)=>store.setState(state=>({generation:state.generation+1,authFailed:false,entries:clear?{}:Object.fromEntries(Object.entries(state.entries).map(([path,e])=>[path,{...e,at:0,loading:false}]))}));
- const identities=(value:any)=>JSON.stringify((Array.isArray(value?.connections)?value.connections:[]).filter((c:any)=>c.status==="CONNECTED"||c.saved||c.status==="PAUSED").map((c:any)=>c.id).sort());
- const connection=(value:unknown)=>{const old=store.getState().connection;if(identities(old)!==identities(value))invalidate(true);store.setState({connection:value,connectionError:""});};
+ type Account={id:string;status:string;saved?:boolean};
+ const accounts=(snapshot:any):Account[]=>Array.isArray(snapshot?.connections)?snapshot.connections:[];
+ const identities=(list:Account[])=>JSON.stringify(list.filter(c=>c.status==="CONNECTED"||c.saved||c.status==="PAUSED").map(c=>c.id).sort());
+ const connected=(list:Account[])=>JSON.stringify(list.filter(c=>c.status==="CONNECTED").map(c=>c.id).sort());
+ const connection=(value:unknown)=>{
+  const old=accounts(store.getState().connection),next=accounts(value);
+  if(identities(old)!==identities(next))invalidate(true);
+  else if(connected(old)!==connected(next))invalidate();
+  store.setState({connection:value,connectionError:""});
+ };
  const mutate=async(path:string,method:string,body?:unknown,requestKey?:string)=>{try{const result=await api(path,method,body,requestKey);invalidate();return result;}catch(e){invalidate((e as {status?:number})?.status===401);throw e;}};
  return {store,refresh,mutate,invalidate,connection,connectionError:(message:string)=>store.setState({connectionError:message})};
 }

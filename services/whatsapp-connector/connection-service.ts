@@ -11,7 +11,7 @@ import {demoVideo} from "./demo-video";
 import {MediaAlbumBuffer,type MediaItem} from "./media-album";
 import {directAddress,selfAddresses,isSelfAddress,isFreshSelfMessage,allowSelfUpsert} from "./self-address";
 import {fetchGroupAvatar,type AvatarImage} from "./group-avatar";
-import {ownerPhoneMatches} from "../owner-access";
+import {ownerPhoneMatches,ownWhatsAppLid,savedOwnerPhoneMatches} from "../owner-access";
 type Status="IDLE"|"WAITING"|"CONNECTED"|"RECONNECTING"|"DISCONNECTED"|"FAILED"|"PAUSED";
 type Session={id:string;storeKey?:string;owner:string;status:Status;qr:string|null;code:string|null;error:string|null;expiresAt:number;socket?:WASocket;timer?:ReturnType<typeof setTimeout>;auth?:Awaited<ReturnType<SessionStore["auth"]>>;attempts:number;lastDisconnectCode?:number;lastDisconnectAt?:number;selected:Map<string,Destination>;groups:Map<string,Destination>;phone?:string;codeRequested:boolean;loadedAt?:number;lastIdentity?:string;resuming?:boolean;pairingRestart?:boolean};
 type Factory=(auth:AuthenticationState)=>WASocket|Promise<WASocket>;
@@ -65,11 +65,24 @@ export class ConnectionService {
  hasConnectedIdentity(a:Actor,identity:string){this.admin(a);return !!this.byIdentity(a.id,identity)}
  async hasVerifiedOwnerPhone(a:Actor,phone:string){
   if(a.role!=="ADMIN"||!/^\d{8,15}$/.test(phone))return false;
-  for(const s of this.ownerMap(a.id)?.values()??[])if(s.status==="CONNECTED"&&ownerPhoneMatches(phone,s.socket?.user))return true;
+  for(const s of this.ownerMap(a.id)?.values()??[]){
+   const socket=s.socket;
+   if(s.status!=="CONNECTED"||!socket)continue;
+   if(ownerPhoneMatches(phone,socket.user))return true;
+   const lid=ownWhatsAppLid(socket.user),mapping=socket.signalRepository?.lidMapping;
+   if(!lid||!mapping)continue;
+   try{
+    const pn=await mapping.getPNForLID(lid);
+    if(this.current(s)&&s.socket===socket&&s.status==="CONNECTED"&&pn&&ownerPhoneMatches(phone,{phoneNumber:pn}))return true;
+    if(pn)continue;
+    const resolved=await Promise.race([mapping.getLIDForPN(phone+"@s.whatsapp.net"),new Promise<null>(resolve=>setTimeout(()=>resolve(null),1800))]);
+    if(this.current(s)&&s.socket===socket&&s.status==="CONNECTED"&&ownWhatsAppLid({id:resolved??undefined})===lid)return true;
+   }catch{}
+  }
   // Persisted credentials are written only after the server completes pairing.
   // A requested pairing number and a browser-provided number are never proof.
   for(const cid of (await this.store.list(a.id)).slice(0,32)){
-   try{const saved=await this.store.load(a.id,cid);if(ownerPhoneMatches(phone,saved?.creds.me))return true;}catch{}
+   try{const saved=await this.store.load(a.id,cid);if(saved&&savedOwnerPhoneMatches(phone,saved.creds.me,saved.keys))return true;}catch{}
   }
   return false;
  }
@@ -318,7 +331,8 @@ export class ConnectionService {
  requireThat(this.current(s)&&s.socket===socket&&s.status==="CONNECTED","NOT_CONNECTED");return this.groupSnapshot(s);
  }
  private findSessionForGroup(owner:string,key:string){const map=this.ownerMap(owner);if(!map)return undefined;for(const s of map.values())if(s.status==="CONNECTED"&&(s.groups.has(key)||s.selected.has(key)))return s;return this.pick(owner);}
- async select(a:Actor,key:string){this.admin(a);const s=this.findSessionForGroup(a.id,key);requireThat(s?.status==="CONNECTED"&&s.socket,"NOT_CONNECTED");const g=s.groups.get(key);requireThat(g,"GROUP_NOT_AVAILABLE",404);const socket=s.socket,identity=hash(this.selfJid(s)!);requireThat(g.kind!=="COMMUNITY","SELECT_COMMUNITY_SUBGROUP");const fresh=g.kind==="CHANNEL"?await this.channelMetadata(socket,"jid",g.id):groupDestination(await socket.groupMetadata(g.id),socket.user);requireThat(fresh,"ADMIN_PERMISSION_REQUIRED",403);requireThat(this.current(s)&&s.socket===socket&&s.status==="CONNECTED","NOT_CONNECTED");await this.destinations.select(a.id,identity,key,fresh);s.selected.set(key,fresh);return {key,name:fresh.name,members:fresh.members,kind:fresh.kind,mode:"LAB_ONLY"}}
+ async select(a:Actor,key:string){const {name,members,kind}=await this.selectVerified(a,key);return {key,name,members,kind,mode:"LAB_ONLY"}}
+ async selectVerified(a:Actor,key:string){this.admin(a);const s=this.findSessionForGroup(a.id,key);requireThat(s?.status==="CONNECTED"&&s.socket,"NOT_CONNECTED");const g=s.groups.get(key);requireThat(g,"GROUP_NOT_AVAILABLE",404);const socket=s.socket,identity=hash(this.selfJid(s)!);requireThat(g.kind!=="COMMUNITY","SELECT_COMMUNITY_SUBGROUP");const fresh=g.kind==="CHANNEL"?await this.channelMetadata(socket,"jid",g.id):groupDestination(await socket.groupMetadata(g.id),socket.user);requireThat(fresh,"ADMIN_PERMISSION_REQUIRED",403);requireThat(this.current(s)&&s.socket===socket&&s.status==="CONNECTED","NOT_CONNECTED");await this.destinations.select(a.id,identity,key,fresh);s.selected.set(key,fresh);return fresh}
  private async channelMetadata(socket:WASocket,type:"jid"|"invite",key:string):Promise<Destination|null>{const g=await socket.newsletterMetadata(type,key);if(!g||!g.id.endsWith("@newsletter"))return null;const raw=g as unknown as {viewer_metadata?:{role?:string},thread_metadata?:{name?:{text?:string},subscribers_count?:string}};const role=raw.viewer_metadata?.role;if(role!=="ADMIN"&&role!=="OWNER")return null;const members=Number(g.subscribers??raw.thread_metadata?.subscribers_count??0);return {id:g.id,name:g.name??raw.thread_metadata?.name?.text??"Canal",members:Number.isSafeInteger(members)&&members>=0?members:0,kind:"CHANNEL"}}
  async discoverChannel(a:Actor,invite:string,connectionId?:string){this.admin(a);const s=this.pick(a.id,connectionId);requireThat(s?.status==="CONNECTED"&&s.socket,"NOT_CONNECTED");const socket=s.socket;const g=await this.channelMetadata(socket,"invite",invite);requireThat(g,"CHANNEL_ADMIN_UNVERIFIED",403);requireThat(this.current(s)&&s.socket===socket,"NOT_CONNECTED");const key=destinationKey(a.id,hash(this.selfJid(s)!),g.id);s.groups.set(key,g);return {key,name:g.name,members:g.members,kind:g.kind,selected:s.selected.has(key)}}
  async selectedDestination(a:Actor,key:string){this.admin(a);const s=this.findSessionForGroup(a.id,key);requireThat(s?.status==="CONNECTED"&&s.socket,"NOT_CONNECTED");const g=s.selected.get(key),socket=s.socket;requireThat(g,"DESTINATION_NOT_SELECTED",403);const fresh=g.kind==="CHANNEL"?await this.channelMetadata(socket,"jid",g.id):groupDestination(await socket.groupMetadata(g.id),socket.user);requireThat(fresh&&fresh.kind!=="COMMUNITY"&&this.current(s)&&s.socket===socket&&s.selected.has(key),"ADMIN_PERMISSION_REQUIRED",403);return fresh}

@@ -36,6 +36,11 @@ body{background:var(--johnbot-bg-canvas);color:var(--johnbot-text-primary);font:
 }
 .mb-section{display:grid;gap:var(--johnbot-space-2);min-width:0}
 .mb-compose{padding:16px}
+.mb-group-settings{display:grid;justify-items:start;gap:8px;min-width:0}
+.mb-group-settings>div{width:100%;min-width:0}
+.mb-group-settings-form{padding:0}
+.mb-group-options{display:grid;gap:8px}
+.mb-group-options-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,125px),1fr));gap:8px 12px}
 .mb-compose fieldset{display:grid;gap:12px;min-inline-size:0;margin:0;padding:12px;border:1px solid var(--johnbot-border);border-radius:8px}
 .mb-compose legend{padding-inline:6px;font-weight:600}
 .mb-compose-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:12px}
